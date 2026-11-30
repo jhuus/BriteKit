@@ -96,6 +96,14 @@ def test_overlapping_scores_fill_only_missing_tail(tmp_path, duration):
             result[:, 0], np.tile(normal, batches[0])[: round(duration * 4)]
         )
 
+    windows.clear()
+    batches.clear()
+    with_mask, mask = predictor.get_overlapping_scores(
+        str(recording), [0], return_coverage=True
+    )
+    np.testing.assert_array_equal(with_mask, result)
+    np.testing.assert_array_equal(mask, True)
+
 
 def test_get_recording_scores_can_reuse_loaded_audio(tmp_path):
     recording = tmp_path / "recording.wav"

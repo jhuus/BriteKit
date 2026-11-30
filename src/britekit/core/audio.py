@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 # Defer some imports to improve initialization performance.
 import logging
 from functools import lru_cache
-from typing import Any, Optional
+from os import PathLike
+from typing import TYPE_CHECKING, Any, Optional
 
 from britekit.core.base_config import BaseConfig
 from britekit.core.config_loader import get_config
 from britekit.core.util import get_device
+
+if TYPE_CHECKING:
+    import numpy as np
 
 # suppress some torchaudio and librosa warnings
 import warnings
@@ -88,6 +94,11 @@ def _decode_audio(path: str):
             logging.debug("Retrying %s with PyAV audio recovery", path, exc_info=True)
 
     return _decode_audio_pyav(path)
+
+
+def decode_audio(path: str | PathLike[str]) -> tuple[np.ndarray, int]:
+    """Read channel-first float32 PCM at its original sample rate."""
+    return _decode_audio(str(path))
 
 
 def _decode_audio_pyav(path: str):
@@ -318,7 +329,7 @@ class Audio:
                 ).to(self.device)
                 self.mel_transform_cache[key] = self.mel_transform
 
-    def load(self, path):
+    def load(self, path, *, decoded_audio: tuple[np.ndarray, int] | None = None):
         """
         Load audio from the given recording file.
 
@@ -329,6 +340,7 @@ class Audio:
 
         Args:
         - path (str): Path to the audio recording file.
+        - decoded_audio: Optional channel-first PCM and sample rate from decode_audio.
 
         Returns:
             tuple: (signal, sampling_rate) where:
@@ -354,7 +366,9 @@ class Audio:
             self.cached_freq_scale = None
             logging.debug("Audio::load processing %s", path)
 
-            signal, source_rate = _decode_audio(path)
+            signal, source_rate = (
+                decode_audio(path) if decoded_audio is None else decoded_audio
+            )
             if not self.cfg.audio.choose_channel:
                 signal = signal.mean(axis=0)
             if source_rate != self.cfg.audio.sampling_rate:

@@ -6,13 +6,15 @@ from functools import partial
 import importlib.util
 import logging
 import os
-from typing import cast, Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import numpy as np
 
 from britekit.core.base_config import BaseConfig
 from britekit.core.config_loader import get_config
 from britekit.core.exceptions import InferenceError
+from britekit.core.frame_grid import frame_count
+from britekit.core.score_labeler import Label as Label, ScoreLabeler
 from britekit.core import util
 
 
@@ -20,17 +22,7 @@ from britekit.core import util
 _OVERLAPPING_INPUT_CACHE_BYTES = 64 * 1024**2
 
 
-class Label:
-    def __init__(self, score: float, start_time: float, end_time: float) -> None:
-        self.score = score
-        self.start_time = start_time
-        self.end_time = end_time
-
-    def __str__(self) -> str:
-        return f"score={self.score:.3f}, start={self.start_time:.2f}, end={self.end_time:.2f}"
-
-
-class Predictor:
+class Predictor(ScoreLabeler):
     """
     Given a recording and a model or ensemble of models, provide methods to return scores in several formats.
     """
@@ -334,7 +326,12 @@ class Predictor:
         return avg_score, avg_frame_map, start_times
 
     def get_overlapping_scores(
-        self, recording_path: str, initial_start_times: List[float]
+        self,
+        recording_path: str,
+        initial_start_times: List[float],
+        *,
+        return_coverage: bool = False,
+        decoded_audio: tuple[np.ndarray, int] | None = None,
     ):
         """
         Score a recording with staggered spectrogram windows, mainly for SED
@@ -350,9 +347,13 @@ class Predictor:
         Args:
         - recording_path (str): Path to the audio recording file.
         - initial_start_times (list(float)): See description above.
+        - return_coverage (bool): Also return a boolean mask of frames scored
+          by at least one model. All checkpoint classes share this mask.
+        - decoded_audio: Optional channel-first PCM and original sample rate.
 
         Returns:
         - avg_frame_map (np.ndarray, optional): Average frame-level scores. Shape is (num_frames, num_classes).
+          With return_coverage=True, a successful result is (avg_frame_map, coverage).
         """
         if not os.path.exists(recording_path):
             raise InferenceError(f'Recording "{recording_path}" not found')
@@ -361,7 +362,10 @@ class Predictor:
             raise InferenceError(f'Recording "{recording_path}" is not a file')
 
         assert len(initial_start_times) > 0
-        self.audio.load(recording_path)
+        if decoded_audio is None:
+            self.audio.load(recording_path)
+        else:
+            self.audio.load(recording_path, decoded_audio=decoded_audio)
 
         audio_duration = self.audio.seconds()
         if audio_duration <= 0:
@@ -377,6 +381,11 @@ class Predictor:
                 raise InferenceError("The staggered hop must be at least 0.5 seconds.")
             hop = min(configured_hop, spec_duration)
         frame_maps = []
+        coverage = (
+            np.zeros(frame_count(audio_duration, self.cfg.train.sed_fps), dtype=bool)
+            if return_coverage
+            else None
+        )
         converts_linear = getattr(self, "converts_linear", False)
         device_conversion = self._use_device_conversion()
         cache_inputs = (
@@ -463,7 +472,9 @@ class Predictor:
             frame_scores = self._predict_overlapping_frames(
                 model, specs, i, device_conversion
             )
-            frame_map = self.to_global_frames(frame_scores, start_times, audio_duration)
+            frame_map = self.to_global_frames(
+                frame_scores, start_times, audio_duration, coverage=coverage
+            )
             # Use a separate prediction so the original windows keep their
             # batch shape. Only copy scores for frames the model missed.
             if audio_duration >= spec_duration and len(frame_scores):
@@ -483,12 +494,15 @@ class Predictor:
                         frame_map[first_missing:] = tail[
                             0, :, first_missing - end_aligned_start :
                         ].T
+                        if coverage is not None:
+                            coverage[first_missing:] = True
             frame_maps.append(frame_map)
 
         if len(frame_maps) == 0:
             return None
 
-        return np.mean(frame_maps, axis=0)
+        average = np.mean(frame_maps, axis=0)
+        return average if coverage is None else (average, coverage[: len(average)])
 
     def _overlapping_spectrograms(
         self, start_times, model_index, converts_linear, device_conversion
@@ -527,242 +541,6 @@ class Predictor:
                 segment_scores[:, :, np.newaxis], frames_per_clip, axis=2
             )
         return frame_scores
-
-    def get_segment_labels(
-        self, scores, start_times: list[float]
-    ) -> dict[str, list[Label]]:
-        """
-        Given an array of raw segment-level scores, return dict of labels.
-
-        Args:
-        - scores (np.ndarray): Array of scores of shape (num_spectrograms, num_species).
-        - start_times (list[float]): Start time in seconds for each spectrogram.
-
-        Returns:
-            dict[str, list]: Dictionary mapping species names to lists of Label objects.
-                Each Label contains (score, start_time, end_time) for detected segments.
-        """
-        assert self.class_names is not None
-
-        labels: dict[str, list] = {}  # name -> [(score, start_time, end_time)]
-        if scores is None or len(scores) == 0:
-            return labels
-
-        # Validate input dimensions
-        if len(scores.shape) != 2:
-            raise InferenceError(f"Scores must be 2D array, got shape {scores.shape}")
-
-        if scores.shape[1] != len(self.class_names):
-            raise InferenceError(
-                f"Number of classes in scores ({scores.shape[1]}) must match number of class names ({len(self.class_names)})"
-            )
-
-        names = self._get_names()
-
-        # ensure labels are sorted by name/code before start_time,
-        # which is useful when inspecting label files during testing
-        num_classes = scores.shape[1]
-        spec_duration = self.cfg.audio.spec_duration
-        min_score = self.cfg.infer.min_score
-        for i in range(num_classes):
-            if min_score == 0:
-                indexes = np.arange(scores.shape[0])
-            else:
-                indexes = np.where(scores[:, i] >= min_score)[0]
-
-            if len(indexes) > 0:
-                labels[names[i]] = [
-                    Label(scores[j, i], start_times[j], start_times[j] + spec_duration)
-                    for j in indexes
-                ]
-
-        return labels
-
-    def get_frame_labels(self, frame_map) -> dict[str, list[Label]]:
-        """
-        Given a frame map, return dict of labels.
-
-        Args:
-        - frame_map (np.ndarray): Array of scores of shape (num_frames, num_species).
-
-        Returns:
-            dict[str, list]: Dictionary mapping species names to lists of Label objects.
-                Each Label contains (score, start_time, end_time) for detected segments.
-                Labels are either variable-duration (if segment_len is None) or
-                fixed-duration based on cfg.infer.segment_len.
-        """
-        import numpy as np
-
-        assert self.class_names is not None
-
-        # Validate input dimensions
-        if frame_map.ndim != 2:
-            raise InferenceError(
-                f"Frame map must be 2D array, got shape {frame_map.shape}"
-            )
-
-        if frame_map.shape[1] != len(self.class_names):
-            raise InferenceError(
-                f"Number of classes in frame_map ({frame_map.shape[1]}) "
-                f"must match number of class names ({len(self.class_names)})"
-            )
-
-        # Avoid recomputation if called repeatedly on same object
-        if self.last_frame_map is not None and id(self.last_frame_map) == id(frame_map):
-            return self.labels
-
-        names = self._get_names()
-        num_frames, num_classes = frame_map.shape
-
-        fps = self.cfg.train.sed_fps
-        min_score = self.cfg.infer.min_score
-        segment_len = self.cfg.infer.segment_len
-
-        labels: dict[str, list[Label]] = {}
-
-        # ------------------------------------------------------------------
-        # Variable-duration labels
-        # ------------------------------------------------------------------
-        if segment_len is None:
-            for i, name in enumerate(names):
-                col = frame_map[:, i]
-                active = col >= min_score
-
-                if not np.any(active):
-                    labels[name] = []
-                    continue
-
-                # Find contiguous True runs
-                diff = np.diff(active.astype(np.int8))
-                starts = np.where(diff == 1)[0] + 1
-                ends = np.where(diff == -1)[0] + 1
-
-                if active[0]:
-                    starts = np.r_[0, starts]
-                if active[-1]:
-                    ends = np.r_[ends, len(active)]
-
-                class_labels = []
-                for s, e in zip(starts, ends):
-                    score = np.max(col[s:e])
-                    class_labels.append(
-                        Label(
-                            float(score),
-                            s / fps,
-                            e / fps,
-                        )
-                    )
-
-                labels[name] = class_labels
-
-        else:
-            # ------------------------------------------------------------------
-            # Fixed-duration labels
-            # ------------------------------------------------------------------
-            frames_per_segment = int(round(fps * segment_len))
-            if frames_per_segment <= 0:
-                raise InferenceError("frames_per_segment must be > 0")
-
-            num_segments = (num_frames + frames_per_segment - 1) // frames_per_segment
-
-            # Pad frames once so reshape is safe
-            pad = num_segments * frames_per_segment - num_frames
-            if pad > 0:
-                frame_map_padded = np.pad(
-                    frame_map,
-                    ((0, pad), (0, 0)),
-                    mode="constant",
-                    constant_values=0.0,
-                )
-            else:
-                frame_map_padded = frame_map
-
-            # Shape: (segments, frames_per_segment, classes)
-            seg_view = frame_map_padded.reshape(
-                num_segments, frames_per_segment, num_classes
-            )
-
-            # Fast reduction over frames to (segments, classes)
-            if self.quantile is None:
-                seg_scores = np.max(seg_view, axis=1)
-            else:
-                seg_scores = np.quantile(seg_view, self.quantile, axis=1)
-
-            # Precompute segment times once
-            segment_starts = np.arange(num_segments, dtype=np.float32) * segment_len
-            segment_ends = segment_starts + segment_len
-
-            min_score = self.cfg.infer.min_score
-
-            for i, name in enumerate(names):
-                scores_i = seg_scores[:, i]
-                js = np.flatnonzero(scores_i >= min_score)
-
-                if js.size == 0:
-                    labels[name] = []
-                    continue
-
-                labels[name] = [
-                    Label(
-                        float(scores_i[j]),
-                        float(segment_starts[j]),
-                        float(segment_ends[j]),
-                    )
-                    for j in js
-                ]
-
-        self.last_frame_map = cast(Any, frame_map)
-        self.labels = cast(Any, labels)
-        return labels
-
-    def get_dataframe(
-        self,
-        score_array,
-        frame_map,
-        start_times: list[float],
-        recording_name: str,
-    ):
-        """
-        Given an array of raw scores, return as a pandas dataframe.
-
-        Args:
-        - score_array (np.ndarray): Array of scores of shape (num_spectrograms, num_species).
-        - frame_map (np.ndarray, optional): Frame-level scores of shape (num_frames, num_species).
-            If provided, uses frame-level labels; otherwise uses segment-level labels.
-        - start_times (list[float]): Start time in seconds for each spectrogram.
-        - recording_name (str): Name of the recording for the dataframe.
-
-        Returns:
-            pd.DataFrame: DataFrame with columns ['recording', 'name', 'start_time', 'end_time', 'score']
-                containing all detected species segments.
-        """
-        import pandas as pd
-
-        if frame_map is None:
-            labels = self.get_segment_labels(score_array, start_times)
-        else:
-            labels = self.get_frame_labels(frame_map)
-
-        names = []
-        recordings = []
-        score_list = []
-        start_times = []
-        end_times = []
-        for name in sorted(labels):
-            for label in labels[name]:
-                names.append(name)
-                recordings.append(recording_name)
-                score_list.append(label.score)
-                start_times.append(label.start_time)
-                end_times.append(label.end_time)
-
-        df = pd.DataFrame()
-        df["recording"] = recordings
-        df["name"] = names
-        df["start_time"] = start_times
-        df["end_time"] = end_times
-        df["score"] = score_list
-        return df
 
     def get_start_times(self, audio_duration, start_seconds, segment_len, overlap=None):
         """
@@ -823,7 +601,7 @@ class Predictor:
             logging.info(f"{names[j]}: {scores[j]:.4f}")
             scores[j] = 0
 
-    def save_manifest(self, output_path: str, cfg=None):
+    def save_manifest(self, output_path: str, cfg=None, *, metadata=None):
         """
         Save a YAML file summarizing the inference configuration.
         """
@@ -852,6 +630,8 @@ class Predictor:
 
         if hasattr(cfg, "infer"):
             info["inference"] = util.cfg_to_pure(cfg.infer)
+        if metadata is not None:
+            info.update(metadata)
 
         # Add config per model
         for i, model in enumerate(self.models):
@@ -876,6 +656,8 @@ class Predictor:
         frame_scores,
         offsets_sec: Sequence[float],
         recording_duration_sec: float,
+        *,
+        coverage: np.ndarray | None = None,
     ):
         """
         Map overlapping per-spectrogram frame scores onto a global frame grid.
@@ -884,6 +666,7 @@ class Predictor:
         - frame_scores: (num_specs, num_classes, T_spec) scores in [0, 1].
         - offsets_sec: start time (s) for each spectrogram within the recording.
         - recording_duration_sec: total recording length in seconds.
+        - coverage: optional mask to mark in place for frames receiving a score.
         Returns:
             global_frames: (T_global, num_classes) array of scores in [0, 1].
         """
@@ -895,11 +678,7 @@ class Predictor:
         num_specs, num_classes, T_spec = frame_scores.shape
 
         fps = self.cfg.train.sed_fps
-        if fps <= 0:
-            raise InferenceError(f"Invalid fps value: {fps}")
-
-        # Global grid length (frames)
-        T_global = int(round(fps * recording_duration_sec))
+        T_global = frame_count(recording_duration_sec, fps)
 
         # Handle edge cases
         if num_specs == 0 or T_global == 0:
@@ -924,6 +703,8 @@ class Predictor:
                 )
                 # Adding positive zero matches the accumulator's handling of -0.
                 np.add(frames[g0 - first : g1 - first], 0.0, out=result[g0:g1])
+                if coverage is not None:
+                    coverage[g0:g1] = True
             return result
 
         # Prepare accumulation buffers (float64 for precision)
@@ -942,6 +723,8 @@ class Predictor:
             t0 = g0 - start
             global_scores[g0:g1] += frame_scores[k, :, t0 : t0 + (g1 - g0)].T
             weights[g0:g1] += 1.0
+            if coverage is not None:
+                coverage[g0:g1] = True
 
         # Finalize
         denom = np.clip(weights, 1e-12, None)[:, np.newaxis]
@@ -1245,32 +1028,6 @@ class Predictor:
             np.concatenate(model_frame_scores, axis=0) if model_frame_scores else None
         )
         return scores, frame_scores
-
-    def _get_names(self) -> list[str]:
-        """Return list of names as specifed by cfg.infer.label_field"""
-        if self.class_names is None or self.class_codes is None:
-            raise InferenceError("Class names and codes not defined")
-
-        names = self.class_names
-        if self.cfg.infer.label_field == "codes":
-            if None not in self.class_codes:
-                names = self.class_codes
-        elif self.cfg.infer.label_field == "alt_names":
-            if self.class_alt_names is None:
-                raise InferenceError("Alt names not available")
-            if None not in self.class_alt_names:
-                names = self.class_alt_names
-        elif self.cfg.infer.label_field == "alt_codes":
-            if self.class_alt_codes is None:
-                raise InferenceError("Alt codes not available")
-            if None not in self.class_alt_codes:
-                names = self.class_alt_codes
-        elif self.cfg.infer.label_field != "names":
-            logging.error(
-                f'Invalid label_field option ("{self.cfg.infer.label_field}"). Defaulting to class names.'
-            )
-
-        return names
 
     def get_class_name(self, label: str) -> str:
         """Map a label (name, code, alt_name, or alt_code) back to the class name."""

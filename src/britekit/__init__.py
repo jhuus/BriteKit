@@ -22,6 +22,10 @@ _EXPORTS = {
     "util": ("britekit.core.util", None),
     "Analyzer": ("britekit.core.analyzer", "Analyzer"),
     "Audio": ("britekit.core.audio", "Audio"),
+    "BirdCodeFrameMap": ("britekit.core.birdcode", "BirdCodeFrameMap"),
+    "BirdCodePredictor": ("britekit.core.birdcode", "BirdCodePredictor"),
+    "BirdNetFrameMap": ("britekit.core.birdnet", "BirdNetFrameMap"),
+    "BirdNetPredictor": ("britekit.core.birdnet", "BirdNetPredictor"),
     "BaseConfig": ("britekit.core.base_config", "BaseConfig"),
     "Extractor": ("britekit.training_db.extractor", "Extractor"),
     "OccurrenceDatabase": (

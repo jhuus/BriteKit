@@ -1,0 +1,132 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from britekit import BirdNetPredictor
+from britekit.core import birdnet
+from britekit.core.exceptions import InferenceError
+
+
+@pytest.fixture
+def model_batches(monkeypatch):
+    batches = []
+
+    class Model:
+        def eval(self):
+            return self
+
+        def __call__(self, batch):
+            batches.append(batch.clone().numpy())
+            initial = batch[:, 0]
+            return torch.stack((initial, 1 - initial), dim=1), None
+
+    def load(checkpoint, *, map_location):
+        assert checkpoint == "preview.pt" and map_location == torch.device("cpu")
+        return Model()
+
+    monkeypatch.setattr(birdnet.torch.jit, "load", load)
+    return batches
+
+
+def test_birdnet_projects_batched_segments_and_clips_padding(
+    model_batches, monkeypatch
+):
+    predictor = BirdNetPredictor(
+        Path("preview.pt"),
+        ["second", "missing", "first"],
+        {"first": 0, "second": 1},
+        label_count=2,
+        batch_size=2,
+    )
+    rate = 32_000
+    audio = np.concatenate((np.full(3 * rate, 0.25), np.full(rate // 2, 0.75)))
+
+    def unexpected_decode(_):
+        pytest.fail("The caller supplied decoded audio")
+
+    monkeypatch.setattr(birdnet, "decode_audio", unexpected_decode)
+    result = predictor.get_frame_map(
+        "unused.wav", decoded_audio=(audio[None], rate), recording_duration_sec=4
+    )
+
+    assert len(model_batches) == 1
+    batch = model_batches[0]
+    assert batch.shape == (2, 3 * rate)
+    np.testing.assert_array_equal(batch[1, : rate // 2], 0.75)
+    np.testing.assert_array_equal(batch[1, rate // 2 :], 0.0)
+    np.testing.assert_array_equal(result.class_coverage, [True, False, True])
+    np.testing.assert_array_equal(result.frame_coverage, [True] * 14 + [False] * 2)
+    np.testing.assert_array_equal(
+        result.scores,
+        [[0.75, 0, 0.25]] * 12 + [[0.25, 0, 0.75]] * 2 + [[0, 0, 0]] * 2,
+    )
+
+
+def test_birdnet_crop_resamples_stereo_and_weights_boundary(model_batches, monkeypatch):
+    predictor = BirdNetPredictor("preview.pt", ["first"], {"first": 0}, label_count=2)
+    rate = 16_000
+    mono = np.concatenate((np.full(13 * rate // 4, 0.125), np.full(rate // 2, 0.625)))
+    monkeypatch.setattr(
+        birdnet,
+        "decode_audio",
+        lambda _: (np.stack((mono - 0.125, mono + 0.125)), rate),
+    )
+
+    def resample(audio, *, orig_sr, target_sr, res_type):
+        assert (orig_sr, target_sr, res_type) == (rate, 2 * rate, "soxr_hq")
+        np.testing.assert_array_equal(audio, mono)
+        return np.repeat(audio, 2)
+
+    monkeypatch.setattr(birdnet.librosa, "resample", resample)
+    result = predictor.get_frame_map("recording.wav", start_seconds=0.3125)
+
+    assert len(model_batches) == 2
+    np.testing.assert_array_equal(result.frame_coverage, [False] + [True] * 14)
+    # The boundary at 3.3125 falls a quarter of the way through row 13.
+    np.testing.assert_allclose(result.scores[:, 0], [0] + [0.125] * 12 + [0.5, 0.625])
+
+
+def test_birdnet_averages_overlapping_windows_without_covering_padding(model_batches):
+    predictor = BirdNetPredictor(
+        "preview.pt",
+        ["first"],
+        {"first": 0},
+        label_count=2,
+        batch_size=2,
+        overlap_seconds=1.5,
+    )
+    rate = 32_000
+    hop = 48_000
+    audio = np.full(4 * rate, 0.75, dtype=np.float32)
+    audio[:hop] = 0.25
+    result = predictor.get_frame_map(
+        "unused.wav",
+        decoded_audio=(audio[None], rate),
+        recording_duration_sec=5,
+    )
+
+    assert len(model_batches) == 1
+    batch = model_batches[0]
+    assert batch.shape == (2, 3 * rate)
+    np.testing.assert_array_equal(batch[0], audio[: 3 * rate])
+    np.testing.assert_array_equal(batch[1, : len(audio) - hop], audio[hop:])
+    np.testing.assert_array_equal(batch[1, len(audio) - hop :], 0.0)
+    np.testing.assert_array_equal(result.frame_coverage, [True] * 16 + [False] * 4)
+    np.testing.assert_array_equal(
+        result.scores[:, 0], [0.25] * 6 + [0.5] * 6 + [0.75] * 4 + [0] * 4
+    )
+
+
+def test_birdnet_short_recording_and_checkpoint_width(model_batches):
+    predictor = BirdNetPredictor("preview.pt", ["first"], {"first": 0}, label_count=3)
+    result = predictor.get_frame_map(
+        "unused.wav", decoded_audio=(np.zeros((1, 4000), dtype=np.float32), 32_000)
+    )
+    assert result.scores.shape == (0, 1)
+    assert not model_batches
+    with pytest.raises(InferenceError, match="Unexpected BirdNET output shape"):
+        predictor.get_frame_map(
+            "unused.wav", decoded_audio=(np.zeros((1, 4001), dtype=np.float32), 32_000)
+        )
