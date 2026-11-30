@@ -111,7 +111,7 @@ class DataModule(LightningDataModule):
                 labels,
                 segment_ids,
                 recording_ids,
-            ) = self._load_pickle_data(self.cfg.train.train_pickle)
+            ) = self._load_training_data(self.cfg.train.training_data)
 
             # Validate loaded data
             if not class_names or not specs or not labels:
@@ -162,21 +162,21 @@ class DataModule(LightningDataModule):
 
         # Load frame-label pickle if configured
         frame_label_dict = None
-        if self.cfg.train.frame_label_pickle:
+        if self.cfg.train.frame_labels:
             try:
-                if Path(self.cfg.train.frame_label_pickle).is_dir():
+                if Path(self.cfg.train.frame_labels).is_dir():
                     frame_label_dict = read_store(
-                        self.cfg.train.frame_label_pickle, "training-frames"
+                        self.cfg.train.frame_labels, "training-frames"
                     )["labels"]
                 else:
-                    with open(self.cfg.train.frame_label_pickle, "rb") as f:
+                    with open(self.cfg.train.frame_labels, "rb") as f:
                         frame_label_dict = pickle.load(f)
                 logging.info(
                     f"Loaded frame labels for {len(frame_label_dict)} segments "
-                    f"from {self.cfg.train.frame_label_pickle}"
+                    f"from {self.cfg.train.frame_labels}"
                 )
             except Exception as e:
-                if Path(self.cfg.train.frame_label_pickle).is_dir():
+                if Path(self.cfg.train.frame_labels).is_dir():
                     raise
                 logging.warning(f"Failed to load frame-label pickle: {e}. Ignoring.")
 
@@ -185,13 +185,13 @@ class DataModule(LightningDataModule):
         teacher_target_mask = None
         if (
             self.cfg.train.teacher_only_if_no_frame
-            and not self.cfg.train.teacher_targets_pickle
+            and not self.cfg.train.teacher_targets
         ):
-            raise ValueError("teacher_only_if_no_frame requires teacher_targets_pickle")
-        if self.cfg.train.teacher_targets_pickle:
+            raise ValueError("teacher_only_if_no_frame requires teacher_targets")
+        if self.cfg.train.teacher_targets:
             (teacher_targets, teacher_frame_targets, teacher_target_mask) = (
                 self._load_teacher_targets(
-                    self.cfg.train.teacher_targets_pickle,
+                    self.cfg.train.teacher_targets,
                     self.train_class_codes,
                     self.segment_ids,
                 )
@@ -212,10 +212,10 @@ class DataModule(LightningDataModule):
         )
 
         # Load test data
-        if self.cfg.train.test_pickle:
+        if self.cfg.train.test_data:
             try:
                 class_names, class_codes, alt_names, alt_codes, specs, labels, _, _ = (
-                    self._load_pickle_data(self.cfg.train.test_pickle)
+                    self._load_training_data(self.cfg.train.test_data)
                 )
 
                 # Validate test data
@@ -259,7 +259,7 @@ class DataModule(LightningDataModule):
             stratify_labels = [lbl[0] if lbl else 0 for lbl in self.labels]
             self.indices = list(skf.split(self.specs, stratify_labels))
 
-    def _load_pickle_data(self, path: str) -> Tuple[
+    def _load_training_data(self, path: str) -> Tuple[
         List[str],
         List[str],
         List[str],
@@ -273,17 +273,17 @@ class DataModule(LightningDataModule):
         Load metadata and samples from a legacy pickle or indexed store.
 
         Args:
-        - path (str): Path to the pickle file
+        - path (str): Path to a legacy pickle file or indexed store
 
         Returns:
             Tuple containing (class_names, class_codes, alt_names, alt_codes, specs, labels, segment_ids)
 
         Raises:
-            FileNotFoundError: If the pickle file doesn't exist
-            ValueError: If the pickle file is corrupted or missing required keys
+            FileNotFoundError: If the data path does not exist
+            ValueError: If the data is corrupt or missing required keys
         """
         if not path:
-            raise ValueError("Pickle file path cannot be empty")
+            raise ValueError("Training data path cannot be empty")
 
         try:
             if Path(path).is_dir():
@@ -292,11 +292,11 @@ class DataModule(LightningDataModule):
                 with open(path, "rb") as f:
                     data = pickle.load(f)
         except FileNotFoundError:
-            raise FileNotFoundError(f"Pickle file not found: {path}")
+            raise FileNotFoundError(f"Training data not found: {path}")
         except (pickle.UnpicklingError, EOFError) as e:
             raise ValueError(f"Failed to load pickle file {path}: {e}")
         except Exception as e:
-            raise ValueError(f"Unexpected error loading pickle file {path}: {e}")
+            raise ValueError(f"Unexpected error loading training data {path}: {e}")
 
         # Validate required keys exist
         required_keys = [
@@ -310,7 +310,7 @@ class DataModule(LightningDataModule):
         missing_keys = [key for key in required_keys if key not in data]
         if missing_keys:
             raise ValueError(
-                f"Pickle file {path} missing required keys: {missing_keys}"
+                f"Training data {path} missing required keys: {missing_keys}"
             )
 
         # segment_ids and recording_ids were added later; old pickles may not have them
@@ -329,12 +329,12 @@ class DataModule(LightningDataModule):
         )
 
     def _load_teacher_targets(self, path, class_codes, segment_ids):
-        """Load soft targets and reorder them to match the training pickle."""
+        """Load soft targets and reorder them to match the training data."""
         import numpy as np
 
         if segment_ids is None:
             raise ValueError(
-                "Training pickle must contain segment IDs when distillation is enabled"
+                "Training data must contain segment IDs when distillation is enabled"
             )
         if Path(path).is_dir():
             result = align_targets(
@@ -560,7 +560,7 @@ class DataModule(LightningDataModule):
         if max_per_recording is not None:
             if self.recording_ids is None:
                 raise ValueError(
-                    "max_per_recording requires a training pickle containing "
+                    "max_per_recording requires training data containing "
                     "recording IDs"
                 )
             # Subset indices are original-dataset indices; sampler must output

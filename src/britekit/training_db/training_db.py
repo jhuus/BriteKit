@@ -1383,7 +1383,7 @@ class TrainingDatabase:
                 f"Error in TrainingDatabase::get_all_segment_counts: {e}"
             )
 
-    def update_segment(self, id: int, field: str, value):
+    def update_segment(self, id: int, field: str, value, *, commit: bool = True):
         """
         Update a record in the Segment table.
 
@@ -1397,7 +1397,8 @@ class TrainingDatabase:
                 UPDATE Segment SET {field} = ? WHERE ID = ?
             """
             self.cursor.execute(sql, (value, id))
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
         except sqlite3.Error as e:
             raise DatabaseError(f"Error in TrainingDatabase::update_segment: {e}")
 
@@ -1704,6 +1705,24 @@ class TrainingDatabase:
             return self._delete_records("SpecValue", filters)
         except sqlite3.Error as e:
             raise DatabaseError(f"Error in TrainingDatabase::delete_specvalue: {e}")
+
+    def delete_specvalues_by_recording(self, spec_group_id: int, recording_ids):
+        """Delete one group's spectrograms for the selected recordings."""
+        try:
+            with self.conn:
+                self.cursor.executemany(
+                    """
+                    DELETE FROM SpecValue
+                    WHERE SpecGroupID = ? AND SegmentID IN (
+                        SELECT ID FROM Segment WHERE RecordingID = ?
+                    )
+                    """,
+                    ((spec_group_id, recording_id) for recording_id in recording_ids),
+                )
+        except sqlite3.Error as e:
+            raise DatabaseError(
+                f"Error in TrainingDatabase::delete_specvalues_by_recording: {e}"
+            )
 
     def update_specvalue(self, id: int, field: str, value):
         """

@@ -209,7 +209,7 @@ class Trainer:
             # run training and optionally test
             trainer.fit(model, dm)
 
-            if self.cfg.train.test_pickle is not None:
+            if self.cfg.train.test_data is not None:
                 trainer.test(model, dm)
 
             # save stats from k-fold cross-validation

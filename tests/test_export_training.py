@@ -161,7 +161,7 @@ def test_export_can_feed_training_loader(source, tmp_path):
     cfg = BaseConfig()
     cfg.audio.spec_height = 2
     cfg.audio.spec_width = 3
-    cfg.train.train_pickle = str(output)
+    cfg.train.training_data = str(output)
     cfg.train.augment = False
     cfg.train.num_workers = 0
     cfg.train.batch_size = 2

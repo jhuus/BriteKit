@@ -17,8 +17,8 @@ def train(
     cfg_path: Optional[str] = None,
     prefix: Optional[str] = None,
     seed: Optional[int] = None,
-    frame_label_pickle: Optional[str] = None,
-    teacher_targets_pickle: Optional[str] = None,
+    frame_labels: Optional[str] = None,
+    teacher_targets: Optional[str] = None,
 ):
     """
     Train a bioacoustic recognition model using the specified configuration.
@@ -36,18 +36,18 @@ def train(
         If not specified, uses default configuration.
     - prefix (str, optional): Prefix to add to checkpoint names.
     - seed (int, optional): Integer seed.
-    - frame_label_pickle (str, optional): Path to frame-label pickle or indexed store for SED training.
-    - teacher_targets_pickle (str, optional): Path to teacher-target pickle or indexed store for distillation.
+    - frame_labels (str, optional): Path to frame-label pickle or indexed store for SED training.
+    - teacher_targets (str, optional): Path to teacher-target pickle or indexed store for distillation.
     """
     from britekit.core.trainer import Trainer
 
     cfg = get_config(cfg_path)  # apply any YAML cfg updates
     if seed is not None:
         cfg.train.seed = seed
-    if frame_label_pickle is not None:
-        cfg.train.frame_label_pickle = frame_label_pickle
-    if teacher_targets_pickle is not None:
-        cfg.train.teacher_targets_pickle = teacher_targets_pickle
+    if frame_labels is not None:
+        cfg.train.frame_labels = frame_labels
+    if teacher_targets is not None:
+        cfg.train.teacher_targets = teacher_targets
     try:
         start_time = time.time()
         Trainer(prefix=prefix).run()
@@ -84,14 +84,14 @@ def train(
 )
 @click.option(
     "--frame-labels",
-    "frame_label_pickle",
+    "frame_labels",
     type=click.Path(exists=True),
     required=False,
     help="Path to frame-label pickle or indexed store for SED training.",
 )
 @click.option(
     "--teacher-targets",
-    "teacher_targets_pickle",
+    "teacher_targets",
     type=click.Path(exists=True),
     required=False,
     help="Path to teacher-target pickle or indexed store for distillation.",
@@ -100,8 +100,8 @@ def _train_cmd(
     cfg_path: str,
     prefix: str,
     seed: int,
-    frame_label_pickle: str,
-    teacher_targets_pickle: str,
+    frame_labels: str,
+    teacher_targets: str,
 ):
     util.set_logging()
 
@@ -116,7 +116,7 @@ def _train_cmd(
             "For example, use cu126 for CUDA 12.6."
         )
 
-    train(cfg_path, prefix, seed, frame_label_pickle, teacher_targets_pickle)
+    train(cfg_path, prefix, seed, frame_labels, teacher_targets)
 
 
 def find_lr(cfg_path: str, num_batches: int):

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 
 # Defer some imports to improve initialization performance.
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 import logging
 import os
 from typing import Optional
 
 from britekit.core import util
+from britekit.core.exceptions import DatabaseError
 from britekit.training_db.training_db import TrainingDatabase
 from britekit.training_db.training_data_provider import TrainingDataProvider
 
@@ -131,65 +134,98 @@ class Reextractor:
                     # Deleting the spec_group efficiently deletes all corresponding spec_values
                     db.delete_specgroup({"Name": self.spec_group})
                 else:
-                    # We're doing just one class, so have to delete spec_values individually
-                    for recording in recordings:
-                        segments = db.get_segment(
-                            {"RecordingID": recording.id}, include_audio=False
-                        )
-                        for segment in segments:
-                            db.delete_specvalue(
-                                {
-                                    "SegmentID": segment.id,
-                                    "SpecGroupID": specgroup_results[0].id,
-                                }
-                            )
+                    db.delete_specvalues_by_recording(
+                        specgroup_results[0].id, (r.id for r in recordings)
+                    )
 
             # Get the ID of the spec_group, inserting a new record if we just deleted it
             specgroup_id = TrainingDataProvider(db).specgroup_id(self.spec_group)
 
-            # Do the extract
-            from britekit.core.audio import Audio
-            from britekit.core.exceptions import DatabaseError
+            self._extract(db, recordings, specgroup_id, cfg.audio.spec_bits, quiet)
 
-            audio_obj = Audio()
-            for recording in recordings:
-                if not quiet:
-                    logging.info(f"Processing {recording.filename}")
-                segments = db.get_segment(
-                    {"RecordingID": recording.id}, include_audio=True
+    def _extract(self, db, recordings, specgroup_id, bits, quiet):
+        from tqdm.auto import tqdm
+
+        from britekit.core.audio import Audio
+
+        def load(audio, recording):
+            if recording.path:
+                audio.load(recording.path)
+            else:
+                logging.warning(
+                    f"No recording path specified for recording {recording.id}"
                 )
+
+        def compress(batch, segments, offsets):
+            return [
+                (segments[i].id, offsets[i], util.compress_spectrogram(spec, bits=bits))
+                for i, spec in batch
+            ]
+
+        pending_writes = 0
+        # A single caller owns SQLite. Keep one recording ahead on the loader
+        # and one batch ahead on the compressor while computing spectrograms.
+        with (
+            tqdm(
+                total=len(recordings),
+                desc="Re-extracting",
+                unit="recording",
+                disable=quiet,
+                dynamic_ncols=True,
+                # Estimate remaining time from the whole run so individual
+                # recordings with different durations do not dominate the ETA.
+                smoothing=0,
+            ) as progress,
+            ThreadPoolExecutor(max_workers=1) as loader,
+            ThreadPoolExecutor(max_workers=1) as compressor,
+        ):
+            audio = Audio()
+            # Share the configured transforms, with separate waveforms and caches.
+            spare = copy(audio)
+            loaded = loader.submit(load, audio, recordings[0])
+            pending = None
+
+            def write(rows, processed_offsets):
+                nonlocal pending_writes
+                for segment_id, offset, value in rows:
+                    db.insert_specvalue(value, specgroup_id, segment_id, commit=False)
+                    if self.offset != 0 and offset not in processed_offsets:
+                        try:
+                            db.update_segment(
+                                segment_id, "Offset", offset, commit=False
+                            )
+                        except DatabaseError:
+                            # The updated offset may already belong to another segment.
+                            pass
+                        else:
+                            processed_offsets.add(offset)
+                    pending_writes += 1
+                    if pending_writes == 256:
+                        db.conn.commit()
+                        pending_writes = 0
+
+            for index, recording in enumerate(recordings):
+                loaded.result()
+                if index + 1 < len(recordings):
+                    loaded = loader.submit(load, spare, recordings[index + 1])
                 if recording.path:
-                    audio_obj.load(recording.path)
-                    offsets = []
-                    for segment in segments:
-                        offsets.append(max(0, segment.offset + self.offset))
-
-                    spectrograms, _ = audio_obj.get_spectrograms(
-                        offsets, convert_to_db=False
-                    )
-                    processed_offsets = set()
-                    if spectrograms is not None:
-                        for i, spec in enumerate(spectrograms):
-                            compressed_spec = util.compress_spectrogram(
-                                spec, bits=cfg.audio.spec_bits
-                            )
-                            segment = segments[i]
-                            db.insert_specvalue(
-                                compressed_spec, specgroup_id, segment.id
-                            )
-
-                            if self.offset != 0:
-                                if offsets[i] not in processed_offsets:
-                                    try:
-                                        db.update_segment(
-                                            segments[i].id, "Offset", offsets[i]
-                                        )
-                                    except DatabaseError:
-                                        # updated offset could be a duplicate - ignore the error
-                                        continue
-
-                                processed_offsets.add(offsets[i])
-                else:
-                    logging.warning(
-                        f"No recording path specified for recording {recording.ID}"
-                    )
+                    segments = db.get_segment({"RecordingID": recording.id})
+                    offsets = [
+                        max(0, segment.offset + self.offset) for segment in segments
+                    ]
+                    processed_offsets: set[float] = set()
+                    for batch in audio.iter_spectrogram_batches(offsets):
+                        previous = pending
+                        pending = (
+                            compressor.submit(compress, batch, segments, offsets),
+                            processed_offsets,
+                        )
+                        if previous is not None:
+                            write(previous[0].result(), previous[1])
+                audio, spare = spare, audio
+                if index + 1 < len(recordings):
+                    progress.update(1)
+            if pending is not None:
+                write(pending[0].result(), pending[1])
+            db.conn.commit()
+            progress.update(1)

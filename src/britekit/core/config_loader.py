@@ -26,9 +26,21 @@ def get_config_with_dict(cfg_dict=None) -> BaseConfig:
 
     # allow late merges/overrides even if already initialized
     if cfg_dict is not None:
-        _base_config = cast(
-            BaseConfig, OmegaConf.merge(_base_config, OmegaConf.create(cfg_dict))
-        )
+        overrides = OmegaConf.create(cfg_dict)
+        if "train" in overrides and OmegaConf.is_dict(overrides.train):
+            for old, new in (
+                ("train_pickle", "training_data"),
+                ("test_pickle", "test_data"),
+                ("frame_label_pickle", "frame_labels"),
+                ("teacher_targets_pickle", "teacher_targets"),
+            ):
+                if old in overrides.train:
+                    if new in overrides.train:
+                        raise ValueError(
+                            f"Use only train.{new}, not both old and new names."
+                        )
+                    overrides.train[new] = overrides.train.pop(old)
+        _base_config = cast(BaseConfig, OmegaConf.merge(_base_config, overrides))
     if _base_config.audio.spec_bits not in (8, 16):
         raise ValueError("audio.spec_bits must be 8 or 16")
     if _base_config.audio.convert_to_db:

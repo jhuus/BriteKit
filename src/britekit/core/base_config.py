@@ -85,18 +85,18 @@ class TrainingConfig:
     num_folds: int = 1  # For k-fold cross-validation
     val_portion: float = 0  # Used only if num_folds = 1
     train_db: str = "data/training.db"  # Path to training database
-    train_pickle: str = "data/training.pkl"  # Path to training pickle or indexed store
-    test_pickle: Optional[str] = None  # Path to test pickle or indexed store
+    training_data: str = "data/training.pkl"  # Path to training pickle or indexed store
+    test_data: Optional[str] = None  # Path to test pickle or indexed store
 
     # Optional teacher-target pickle or indexed store for distillation
-    teacher_targets_pickle: Optional[str] = None
+    teacher_targets: Optional[str] = None
     distillation_weight: float = 0.5  # Teacher share of segment loss
     distillation_temperature: float = 1.0
     # Missing teacher targets always fall back to hard segment/frame labels.
     teacher_only_if_no_frame: bool = False
 
     # Path to frame-label pickle or indexed store used in SED training
-    frame_label_pickle: Optional[str] = None
+    frame_labels: Optional[str] = None
 
     num_workers: int = 3  # Number of data-loading worker processes
     # False re-creates workers and seeds their RNGs at each epoch.

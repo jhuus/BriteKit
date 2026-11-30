@@ -96,7 +96,7 @@ def export_training(
     Writes original compressed spectrograms incrementally into a new directory,
     with memory-mappable indexes and labels. Only selection metadata is held in
     RAM. The directory must not exist; incomplete exports are not published.
-    Use its path as train.train_pickle when training.
+    Use its path as train.training_data when training.
 
     Args:
     - cfg_path (str, optional): Path to YAML file defining config overrides.

@@ -497,7 +497,15 @@ class Audio:
         return normalized_specs, unnormalized_specs
 
     def _get_spectrograms_sliced(
-        self, start_times, spec_duration, freq_scale, decibels, top_db, db_power
+        self,
+        start_times,
+        spec_duration,
+        freq_scale,
+        decibels,
+        top_db,
+        db_power,
+        *,
+        batch=False,
     ):
         """Generate spectrograms by slicing signal first, then computing spectrogram per slice."""
         import numpy as np
@@ -509,7 +517,8 @@ class Audio:
         if db_power is None:
             db_power = self.cfg.audio.db_power
 
-        specs = []
+        specs: list[Any] = [None] * len(start_times)
+        slices: dict[int, list] = {}
         sr = self.cfg.audio.sampling_rate
         target_width = int(
             spec_duration * self.cfg.audio.spec_width / self.cfg.audio.spec_duration
@@ -529,12 +538,25 @@ class Audio:
 
                 # Skip slices too short for STFT
                 if signal_slice.shape[0] < 2 * self.win_length:
-                    specs.append(None)
                     continue
 
-                spec = self._get_raw_spectrogram(
-                    signal_slice, freq_scale=freq_scale, decibels=False
-                )
+                if batch:
+                    slices.setdefault(len(signal_slice), []).append((i, signal_slice))
+                else:
+                    specs[i] = self._get_raw_spectrogram(
+                        signal_slice, freq_scale=freq_scale, decibels=False
+                    )
+
+        # Equal lengths keep each segment's STFT padding independent, including
+        # short tails.
+        for group in slices.values():
+            indices, waveforms = zip(*group)
+            results = self._compute_spectrogram_batch(np.stack(waveforms), freq_scale)
+            for i, spec in zip(indices, results):
+                specs[i] = spec
+
+        for i, spec in enumerate(specs):
+            if spec is not None:
                 spec = spec[:spec_height, :target_width]
                 if spec.shape[1] < target_width:
                     spec = np.pad(
@@ -553,10 +575,30 @@ class Audio:
                     t = t**db_power
                     spec = t[0].numpy()
 
-                specs.append(spec)
-            else:
-                specs.append(None)
+                specs[i] = spec
         return specs
+
+    def iter_spectrogram_batches(self, offsets, batch_size=16):
+        """Yield normalized (offset index, spectrogram) pairs for database storage."""
+        import numpy as np
+
+        if self.seconds() < 0.5:
+            return
+        cfg = self.cfg.audio
+        for start in range(0, len(offsets), batch_size):
+            batch_offsets = offsets[start : start + batch_size]
+            args = (batch_offsets, cfg.spec_duration, cfg.freq_scale, None, None, None)
+            if cfg.use_spec_cache:
+                specs = self._get_spectrograms_cached(*args)
+            else:
+                specs = self._get_spectrograms_sliced(*args, batch=True)
+            indices = [start + i for i, spec in enumerate(specs) if spec is not None]
+            if indices:
+                normalized = np.stack([spec for spec in specs if spec is not None])
+                self._normalize(normalized)
+                yield list(zip(indices, normalized))
+            if cfg.use_spec_cache and len(specs) < len(batch_offsets):
+                break
 
     def _get_spectrograms_cached(
         self, start_times, spec_duration, freq_scale, decibels, top_db, db_power
@@ -780,18 +822,21 @@ class Audio:
 
     def _compute_spectrogram_chunk(self, signal, freq_scale):
         """Compute spectrogram for a single chunk of audio, returning numpy array."""
+        return self._compute_spectrogram_batch(signal.reshape(1, -1), freq_scale)[0]
+
+    def _compute_spectrogram_batch(self, signals, freq_scale):
+        """Compute spectrograms for equal-length waveforms in one transform."""
         import torch
         import torch.nn.functional as F
 
-        signal = signal.reshape((1, signal.shape[0]))
-        tensor = torch.from_numpy(signal).to(self.device)
+        tensor = torch.from_numpy(signals).to(self.device)
 
         if freq_scale == "log":
             spec = self.linear_transform(tensor)  # [1, n_freqs, n_frames]
-            spec = torch.matmul(
-                self.log2_filterbank, spec.squeeze(0)
-            )  # [n_mels, n_frames]
-            spec = spec.unsqueeze(0)  # [1, n_mels, n_frames]
+            # Retain the single-segment matrix multiply for numerical parity.
+            spec = torch.stack(
+                [torch.matmul(self.log2_filterbank, item) for item in spec]
+            )
 
         elif freq_scale == "mel":
             spec = self.mel_transform(tensor)  # [1, n_mels, T]
@@ -814,7 +859,7 @@ class Audio:
             )
             spec = spec.squeeze(1)  # [1, F, T]
 
-        result = spec[0].cpu().numpy()
+        result = spec.cpu().numpy()
         del spec, tensor
         return result
 

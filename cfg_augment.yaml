@@ -1,5 +1,5 @@
 train:
-  train_pickle: "data/small-combined-test.pkl"
+  training_data: "data/small-combined-test.pkl"
   num_epochs: 2
   num_folds: 1
   val_portion: 0.2

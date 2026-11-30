@@ -75,7 +75,7 @@ class Tuner:
                 max_per_class=None,
                 spec_group=self.spec_group,
             )
-            self.cfg.train.train_pickle = self.pickle_file.name
+            self.cfg.train.training_data = self.pickle_file.name
 
         # map short metric name to full name
         metric_dict = {

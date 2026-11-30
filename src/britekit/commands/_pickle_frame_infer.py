@@ -38,9 +38,9 @@ def pickle_frame_infer(
     The training pickle must contain features from the same frontend used to
     train the checkpoints; it does not contain metadata to verify this fully.
 
-    Set train.frame_label_pickle to the output file for subsequent training,
+    Set train.frame_labels to the output file for subsequent training,
     with audio.spec_duration and train.sed_fps matching the checkpoints. Existing
-    segment labels are retained. This does not require teacher_targets_pickle.
+    segment labels are retained. This does not require teacher_targets.
     The inference device is selected automatically, as for analyze.
 
     Args:
@@ -82,7 +82,7 @@ def pickle_frame_infer(
     "output_path",
     type=click.Path(dir_okay=False),
     required=True,
-    help="Output frame-label pickle for train.frame_label_pickle.",
+    help="Output frame-label pickle for train.frame_labels.",
 )
 @click.option(
     "-c",

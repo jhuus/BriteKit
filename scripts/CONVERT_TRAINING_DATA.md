@@ -8,7 +8,7 @@ britekit export-training --db ~/code/git/HawkEars/data/training.db \
 ```
 
 The output is a new directory, defaulting to `data/training`. Existing destinations
-are refused. Point `train.train_pickle` at that directory to train. The Python API
+are refused. Point `train.training_data` at that directory to train. The Python API
 is `britekit.commands.export_training(...)`.
 
 `--classes`, `--sgroup`, `--max`, `--cfg`, and `--root` remain available. Class
@@ -36,7 +36,7 @@ britekit teacher-targets ~/code/git/HawkEars/data/training \
   --output ~/code/git/HawkEars/data/teacher-targets-new
 ```
 
-Set `train.teacher_targets_pickle` to the output directory. The command still
+Set `train.teacher_targets` to the output directory. The command still
 accepts legacy training pickle input, which requires unpickling the full source;
 indexed input reads compressed samples on demand. Output is always an indexed
 store directory and must not already exist, regardless of its filename suffix.
@@ -98,12 +98,12 @@ field names retain `pickle` for compatibility):
 
 ```yaml
 train:
-  train_pickle: /home/jhuus/code/git/HawkEars/data/training
-  teacher_targets_pickle: /home/jhuus/code/git/HawkEars/data/teacher-targets
-  frame_label_pickle: /home/jhuus/code/git/HawkEars/data/training-frames
+  training_data: /home/jhuus/code/git/HawkEars/data/training
+  teacher_targets: /home/jhuus/code/git/HawkEars/data/teacher-targets
+  frame_labels: /home/jhuus/code/git/HawkEars/data/training-frames
 ```
 
-`test_pickle` also accepts a training-format store. `train --teacher-targets` and
+`test_data` also accepts a training-format store. `train --teacher-targets` and
 `train --frame-labels` accept either files or store directories. Existing pickle
 files still work; directories use lazy readers automatically. Preserve the audio
 and training settings used for the original pickles.

@@ -71,10 +71,10 @@ def stores(tmp_path):
 def module(cfg, root, indexed=True):
     cfg = deepcopy(cfg)
     suffix = "" if indexed else ".pkl"
-    cfg.train.train_pickle = str(root / f"training{suffix}")
-    cfg.train.test_pickle = cfg.train.train_pickle
-    cfg.train.teacher_targets_pickle = str(root / f"teacher-targets{suffix}")
-    cfg.train.frame_label_pickle = str(root / f"training-frames{suffix}")
+    cfg.train.training_data = str(root / f"training{suffix}")
+    cfg.train.test_data = cfg.train.training_data
+    cfg.train.teacher_targets = str(root / f"teacher-targets{suffix}")
+    cfg.train.frame_labels = str(root / f"training-frames{suffix}")
     config_loader.set_base_config(cfg)
     result = DataModule()
     result.prepare_fold(0)
@@ -214,3 +214,23 @@ def test_teacher_class_order_mismatch_fails(stores):
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="class codes"):
         module(cfg, root)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [("train_pickle", "training_data"), ("test_pickle", "test_data")]
+)
+def test_legacy_yaml_data_keys_are_normalized(tmp_path, monkeypatch, old, new):
+    from britekit.core.util import cfg_to_pure
+
+    monkeypatch.setattr(config_loader, "_base_config", None)
+    config = tmp_path / "train.yaml"
+    config.write_text(f"train:\n  {old}: data/store\n", encoding="utf-8")
+    saved = cfg_to_pure(config_loader.get_config(str(config)))
+    assert saved["train"][new] == "data/store"
+    assert old not in saved["train"]
+
+    config.write_text(
+        f"train:\n  {old}: data/old\n  {new}: data/new\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=f"Use only train.{new}"):
+        config_loader.get_config(str(config))

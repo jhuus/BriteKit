@@ -133,7 +133,7 @@ The SpecGroup table allows you to easily experiment with different spectrogram s
 The [pickle-train](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-pickle-train) command creates a binary pickle file (`data/training.pkl` by default), which is the source of training data for the [train](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-train) command. Reading a binary file is much faster than querying the database, so this speeds up the training process. Also, this provides a simple way to select a SpecGroup, and/or a subset of classes for training. For training, you should always provide a config file to override some defaults. Here is an expanded version of the earlier example:
 ```
 train:
-  train_pickle: "data/low_freq.pkl"
+  training_data: "data/low_freq.pkl"
   model_type: "effnet.4"
   head_type: "basic_sed"
   learning_rate: .002
@@ -142,6 +142,10 @@ train:
   val_portion: 0.1
   num_epochs: 20
 ```
+The `training_data` and optional `test_data` settings accept legacy pickle files
+or indexed store directories. Existing YAML files can still use `train_pickle`
+and `test_pickle`.
+
 The `model_type` parameter can be "timm.x" for any model x supported by [timm](https://github.com/huggingface/pytorch-image-models). However, many bioacoustic recognizers benefit from a smaller model than typical timm models. Therefore BriteKit provides a set of scalable models, such as "effnet.3" and "effnet.4", where larger numbers indicate larger models. The scalable models are:
 | Model | Original Name | Comments | Original Paper |
 |---|---|---|---|
