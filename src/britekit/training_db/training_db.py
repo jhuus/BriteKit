@@ -1768,6 +1768,7 @@ class TrainingDatabase:
         include_embedding: bool = False,
         spec_group: str = "default",
         limit: Optional[int] = None,
+        sound_type: Optional[str] = None,
     ):
         """
         Fetch joined spectrogram records for the given class.
@@ -1778,6 +1779,7 @@ class TrainingDatabase:
         - include_embedding (bool, optional): If True, include embeddings in the returned objects. Default = False.
         - spec_group (str): Name of spectrogram group. Default = "default".
         - limit (int, optional): If specified, only return up to this many records.
+        - sound_type (str, optional): Only return segments with this sound type for the selected class.
 
         Returns:
             A list of entries, each as a SimpleNamespace object with the following attributes:
@@ -1803,6 +1805,11 @@ class TrainingDatabase:
             else:
                 limit_clause = f"LIMIT {limit}"
 
+            type_clause = ""
+            params = [class_name]
+            if sound_type is not None:
+                type_clause = " AND sc.SoundTypeID IN (SELECT ID FROM SoundType WHERE Name = ? COLLATE NOCASE)"
+
             results = self.get_specgroup()
             if len(results) == 1 and results[0].name == spec_group:
                 # Skip spec_group join for performance
@@ -1812,7 +1819,7 @@ class TrainingDatabase:
                     JOIN SegmentClass sc ON s.ID = sc.SegmentID
                     JOIN Class c ON sc.ClassID = c.ID
                     JOIN Recording r ON s.RecordingID = r.ID
-                    WHERE c.Name = "{class_name}"
+                    WHERE c.Name = ? {type_clause}
                     ORDER BY r.FileName, s.Offset
                     {limit_clause}
                 """
@@ -1824,12 +1831,15 @@ class TrainingDatabase:
                     JOIN SegmentClass sc ON s.ID = sc.SegmentID
                     JOIN Class c ON sc.ClassID = c.ID
                     JOIN Recording r ON s.RecordingID = r.ID
-                    WHERE c.Name = "{class_name}" AND sg.Name = "{spec_group}"
+                    WHERE c.Name = ? AND sg.Name = ? {type_clause}
                     ORDER BY r.FileName, s.Offset
                     {limit_clause}
                 """
 
-            self.cursor.execute(sql)
+                params.append(spec_group)
+            if sound_type is not None:
+                params.append(sound_type)
+            self.cursor.execute(sql, params)
             rows = self.cursor.fetchall()
 
             results = []

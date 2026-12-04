@@ -70,7 +70,12 @@ def embed(
     # use predictor to load models and get embeddings
     from britekit.core.predictor import Predictor
 
-    predictor = Predictor(cfg.misc.search_ckpt_path)
+    # Embeddings require the PyTorch checkpoints. The CPU OpenVINO path loads
+    # ONNX score models instead, which do not provide get_embeddings().
+    device = util.get_device()
+    predictor = Predictor(
+        cfg.misc.search_ckpt_path, device="cpu:0" if device == "cpu" else device
+    )
 
     with TrainingDatabase(db_path) as db:
         if not class_name:

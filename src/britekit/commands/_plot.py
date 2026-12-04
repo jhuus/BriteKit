@@ -106,6 +106,7 @@ def plot_db(
     augment: bool = False,
     vmin: Optional[float] = None,
     vmax: Optional[float] = None,
+    sound_type: Optional[str] = None,
 ):
     """
     Plot spectrograms from a training database for a specific class.
@@ -126,6 +127,7 @@ def plot_db(
     - spec_group (str, optional): Spectrogram group name to plot from. Defaults to "default".
     - augment (bool): If True, apply the configured augmentation pipeline before plotting.
     - vmin, vmax (float, optional): Fixed color limits for comparisons.
+    - sound_type (str, optional): Only plot this sound type for the selected class (e.g., song, call, unknown).
     """
     from britekit.core.augmentation import AugmentationPipeline
     from britekit.core.plot import plot_spec
@@ -148,7 +150,9 @@ def plot_db(
     augmentation_pipeline = AugmentationPipeline(cfg, None) if augment else None
 
     with TrainingDatabase(db_path) as db:
-        results = db.get_spectrogram_by_class(class_name, spec_group=spec_group)
+        results = db.get_spectrogram_by_class(
+            class_name, spec_group=spec_group, sound_type=sound_type
+        )
         num_plotted = 0
         prev_filename = None
         if prefix is not None:
@@ -266,6 +270,12 @@ def plot_db(
 )
 @click.option("--vmin", type=float, help="Fixed lower color limit.")
 @click.option("--vmax", type=float, help="Fixed upper color limit.")
+@click.option(
+    "--type",
+    "sound_type",
+    type=str,
+    help="Only plot segments with this sound type for the selected class (e.g., song, call, unknown).",
+)
 def _plot_db_cmd(
     cfg_path: str,
     class_name: str,
@@ -279,6 +289,7 @@ def _plot_db_cmd(
     augment: bool,
     vmin: Optional[float],
     vmax: Optional[float],
+    sound_type: Optional[str],
 ):
     util.set_logging()
     plot_db(
@@ -294,6 +305,7 @@ def _plot_db_cmd(
         augment,
         vmin,
         vmax,
+        sound_type,
     )
 
 

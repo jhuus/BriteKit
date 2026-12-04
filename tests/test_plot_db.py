@@ -78,7 +78,101 @@ def test_plot_db_cli_forwards_fixed_limits(monkeypatch, tmp_path):
         ["--name", "Bird", "-o", str(tmp_path), "--vmin", "-7", "--vmax", "2"],
     )
     assert result.exit_code == 0, result.output
-    assert calls[0][-2:] == (-7, 2)
+    assert calls[0][-3:] == (-7, 2, None)
+
+
+@pytest.fixture
+def typed_database(tmp_path):
+    from britekit import TrainingDatabase
+    from britekit.core.util import compress_spectrogram
+
+    path = tmp_path / "typed.db"
+    with TrainingDatabase(str(path)) as db:
+        category = db.insert_category("Birds")
+        bird = db.insert_class(category, 'Bird "A"', code="A")
+        other = db.insert_class(category, "Bird B", code="B")
+        source = db.insert_source("test")
+        recording = db.insert_recording(source, "example.wav", "/example.wav", 12)
+        group = db.get_specgroup({"Name": "default"})[0].id
+        ids = {kind: db.insert_soundtype(kind) for kind in ("song", "call", "unknown")}
+        for index, kind in enumerate(("song", "call", "unknown", None)):
+            segment = db.insert_segment(recording, index * 3)
+            link = db.insert_segment_class(segment, bird)
+            if kind:
+                db.update_segment_class(link, "SoundTypeID", ids[kind])
+            other_link = db.insert_segment_class(segment, other)
+            # Other species has song labels even on this bird's calls/unknowns.
+            db.update_segment_class(other_link, "SoundTypeID", ids["song"])
+            db.insert_specvalue(compress_spectrogram(np.ones((2, 2))), group, segment)
+    return path
+
+
+@pytest.mark.parametrize("multiple_groups", [False, True])
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        (None, [0, 3, 6, 9]),
+        ("song", [0]),
+        ("call", [3]),
+        ("unknown", [6]),
+        ("SONG", [0]),
+        ("missing", []),
+    ],
+)
+def test_sound_type_filter_is_species_specific(
+    typed_database, multiple_groups, kind, expected
+):
+    from britekit import TrainingDatabase
+
+    with TrainingDatabase(str(typed_database)) as db:
+        if multiple_groups:
+            db.insert_specgroup("another group")
+        rows = db.get_spectrogram_by_class('Bird "A"', sound_type=kind)
+        assert [r.offset for r in rows] == expected
+        metadata = db.get_spectrogram_by_class(
+            'Bird "A"',
+            include_value=False,
+            include_embedding=True,
+            sound_type=kind,
+            limit=1,
+        )
+        assert [r.offset for r in metadata] == expected[:1]
+        assert all(r.value is None for r in metadata)
+
+
+def test_plot_db_cli_filters_before_max(typed_database, tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from britekit.commands._plot import _plot_db_cmd
+    from britekit.core import config_loader
+
+    monkeypatch.setattr(config_loader, "_base_config", None)
+    cfg = tmp_path / "audio.yaml"
+    cfg.write_text("audio:\n  spec_height: 2\n  spec_width: 2\n")
+    plotted = []
+    monkeypatch.setattr(
+        "britekit.core.plot.plot_spec",
+        lambda spec, path, **kwargs: plotted.append(path),
+    )
+    result = CliRunner().invoke(
+        _plot_db_cmd,
+        [
+            "--cfg",
+            str(cfg),
+            "--db",
+            str(typed_database),
+            "--name",
+            'Bird "A"',
+            "--type",
+            "call",
+            "--max",
+            "1",
+            "-o",
+            str(tmp_path / "plots"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(plotted) == 1
+    assert plotted[0].endswith("example-3.00.jpeg")
 
 
 def test_plot_uses_fixed_color_limits(tmp_path, monkeypatch):
