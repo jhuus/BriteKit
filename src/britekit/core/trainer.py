@@ -8,7 +8,7 @@ import yaml
 
 from britekit.core.config_loader import get_config
 from britekit.models.model_inspector import ModelInspector
-from britekit.core.util import cfg_to_pure
+from britekit.core.util import cfg_to_pure, get_device
 
 if TYPE_CHECKING:
     from lightning.pytorch.trainer.connectors.accelerator_connector import (
@@ -17,6 +17,16 @@ if TYPE_CHECKING:
 
 
 class Trainer:
+    def _accelerator_and_devices(self) -> tuple[str, int | list[int]]:
+        """Translate the configured PyTorch device to Lightning options."""
+        import torch
+
+        device = torch.device(get_device())
+        devices = (
+            [device.index] if device.type == "cuda" and device.index is not None else 1
+        )
+        return device.type, devices
+
     def __init__(self, prefix: Optional[str] = None):
         """
         Initialize Trainer.
@@ -100,9 +110,10 @@ class Trainer:
 
             dm.prepare_fold(k)
 
+            accelerator, devices = self._accelerator_and_devices()
             trainer = pl.Trainer(
-                devices=1,
-                accelerator="auto",
+                devices=devices,
+                accelerator=accelerator,
                 callbacks=[
                     ModelCheckpoint(
                         save_top_k=self.cfg.train.save_last_n,
@@ -247,9 +258,10 @@ class Trainer:
         dm = DataModule()
         dm.prepare_fold(0)
 
+        accelerator, devices = self._accelerator_and_devices()
         trainer = pl.Trainer(
-            devices=1,
-            accelerator="auto",
+            devices=devices,
+            accelerator=accelerator,
             callbacks=[
                 TrainingProgressBar(refresh_rate=10),
             ],

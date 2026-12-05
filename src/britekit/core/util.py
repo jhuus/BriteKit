@@ -105,8 +105,8 @@ def get_device() -> str:
     import torch
 
     cfg = get_config()
-    if cfg.misc.force_cpu:
-        return "cpu"  # for performance comparisons
+    if cfg.misc.device is not None:
+        return str(torch.device(cfg.misc.device))
     elif torch.cuda.is_available():
         return "cuda"
     elif torch.backends.mps.is_available():

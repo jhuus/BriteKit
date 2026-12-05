@@ -253,7 +253,8 @@ class InferenceConfig:
 
 @dataclass
 class MiscConfig:
-    force_cpu: bool = False  # If true, use CPU (for performance comparisons)
+    # PyTorch device (e.g. "cpu", "cuda:1", "mps"); None auto-selects.
+    device: Optional[str] = None
     # Use an ensemble of all checkpoints in this folder for inference
     ckpt_folder: str = "data/ckpt"
     # Folder with one or more checkpoints for embeddings and search
