@@ -144,6 +144,10 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
             raise ValueError("focal_alpha must be between 0 and 1")
         if not 0 <= self.cfg.train.focal_gamma < float("inf"):
             raise ValueError("focal_gamma must be finite and nonnegative")
+        if not 0 <= self.cfg.train.teacher_frame_negative_threshold <= 1:
+            raise ValueError("teacher_frame_negative_threshold must be between 0 and 1")
+        if not 0 <= self.cfg.train.teacher_frame_negative_weight <= 1:
+            raise ValueError("teacher_frame_negative_weight must be between 0 and 1")
 
         if self.multi_label:
             self.loss_fn: Any = nn.BCEWithLogitsLoss(
@@ -736,7 +740,21 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
                     frame_logits.transpose(1, 2) / temperature,
                     softened_frames,
                     reduction="none",
-                ).mean(dim=(1, 2))
+                )
+                if self.cfg.train.teacher_frame_reweight:
+                    # Select class-frame entries using pre-temperature teacher
+                    # probabilities. Weight the WHOLE BCE term, not just its
+                    # negative component, so the soft target stays unchanged.
+                    teacher_frame_losses = torch.where(
+                        teacher_frames
+                        < self.cfg.train.teacher_frame_negative_threshold,
+                        teacher_frame_losses
+                        * self.cfg.train.teacher_frame_negative_weight,
+                        teacher_frame_losses,
+                    )
+                # Keep the original denominator: downweighting negatives also
+                # reduces the teacher frame contribution relative to segment loss.
+                teacher_frame_losses = teacher_frame_losses.mean(dim=(1, 2))
                 teacher_frame_losses *= temperature**2
                 if frame_label_mask is not None:
                     use_hard_frames = frame_label_mask.bool()

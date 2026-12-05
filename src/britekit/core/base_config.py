@@ -95,6 +95,12 @@ class TrainingConfig:
     # Missing teacher targets always fall back to hard segment/frame labels.
     teacher_only_if_no_frame: bool = False
 
+    # Weight whole teacher-frame BCE terms, retaining soft distillation targets.
+    # Compare interpolated teacher probabilities BEFORE temperature softening.
+    teacher_frame_reweight: bool = False
+    teacher_frame_negative_threshold: float = 0.1  # Strictly below this is negative
+    teacher_frame_negative_weight: float = 0.5  # [0, 1]; other entries weigh 1
+
     # Path to frame-label pickle or indexed store used in SED training
     frame_labels: Optional[str] = None
 

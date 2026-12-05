@@ -1,0 +1,19 @@
+# Copy these settings into your normal training YAML for a small comparison.
+# Only teacher FRAME losses are reweighted; segment and hard-frame losses use
+# their usual objectives. Soft targets are retained, including temperature
+# softening. No new model parameters or inference behavior are introduced.
+#
+# A class-frame pair is negative when its temporally interpolated teacher
+# probability is STRICTLY BELOW the threshold, BEFORE temperature softening.
+# Such pairs get negative_weight * their entire BCE loss; all others weigh 1.
+# The loss is still averaged over all class-frame pairs (not the sum of weights),
+# so this also reduces the teacher-frame contribution relative to segment loss.
+# Both threshold and weight must be in [0, 1]. Weight 1 is a no-op;
+# weight 0 ignores below-threshold terms. Values here are experiment starting
+# points, not tuned recommendations. Set teacher_frame_reweight false for baseline.
+# Existing checkpoint metadata records these training settings. Loading a model
+# uses the current run's loss settings, so fine-tuning can compare this option.
+train:
+  teacher_frame_reweight: true
+  teacher_frame_negative_threshold: 0.1
+  teacher_frame_negative_weight: 0.5
