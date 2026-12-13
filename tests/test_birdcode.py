@@ -182,3 +182,69 @@ def test_offset_is_recording_relative_and_shared_duration_controls_shape(
     after_end = predictor.get_frame_map("unused.wav", start_seconds=1.5)
     np.testing.assert_array_equal(after_end.frame_coverage, False)
     assert len(backend.padded_lengths) == 1
+
+
+@pytest.mark.parametrize("requested", [["c", "a"], ["a", "b", "c"]])
+def test_selected_detector_slices_classifier_and_prototypes_before_construction(
+    tmp_path, monkeypatch, requested
+):
+    import json
+    import torch
+
+    (tmp_path / "checkpoint").mkdir()
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "labels": ["a", "b", "c"],
+                "encoder": {"type": "audioprotopnet_frame", "num_prototypes": 6},
+            }
+        )
+    )
+    (tmp_path / "checkpoint/labels.txt").write_text("a\nb\nc\n")
+    (tmp_path / "convnext-config.json").write_text("{}")
+    original = {
+        "classifier.weight": torch.arange(6).reshape(3, 2).float(),
+        "classifier.bias": torch.arange(3).float(),
+        "encoder.prototype_vectors": torch.arange(12).reshape(6, 2, 1, 1).float(),
+        "encoder.backbone": torch.tensor([42.0]),
+    }
+    torch.save(original, tmp_path / "checkpoint/best_model.pt")
+    selected = [label for label in ["a", "b", "c"] if label in requested]
+    rows = [i for i, label in enumerate(["a", "b", "c"]) if label in requested]
+    groups = [j for i in rows for j in (2 * i, 2 * i + 1)]
+    calls = []
+
+    class Detector:
+        def load_state_dict(self, state, *, strict):
+            assert strict
+            assert torch.equal(
+                state["classifier.weight"], original["classifier.weight"][rows]
+            )
+            assert torch.equal(
+                state["classifier.bias"], original["classifier.bias"][rows]
+            )
+            assert torch.equal(
+                state["encoder.prototype_vectors"],
+                original["encoder.prototype_vectors"][groups],
+            )
+            assert torch.equal(state["encoder.backbone"], original["encoder.backbone"])
+            calls.append("loaded")
+
+    def create(config, labels, *, backbone_config_path):
+        assert labels == selected
+        assert config["labels"] == selected
+        assert config["encoder"]["num_prototypes"] == 2 * len(selected)
+        assert backbone_config_path == tmp_path / "convnext-config.json"
+        calls.append("created")
+        return Detector()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sound_event_detection.models.frame_detector",
+        SimpleNamespace(create_detector_from_config=create),
+    )
+    birdcode._load_selected_detector(tmp_path, requested)
+    assert calls == ["created", "loaded"]
+    # Scope selection must not modify the checkpoint on disk.
+    reloaded = torch.load(tmp_path / "checkpoint/best_model.pt", weights_only=True)
+    assert torch.equal(reloaded["classifier.weight"], original["classifier.weight"])
