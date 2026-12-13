@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import av
 import numpy as np
 import pytest
+import torch
 
 from britekit.core import audio
 
@@ -53,8 +54,24 @@ def test_native_uses_first_audio_stream_and_returns_contiguous_pcm(monkeypatch):
     np.testing.assert_array_equal(signal, expected[:, ::-1])
 
 
+@pytest.mark.parametrize("version", ["2.7.1+cu126", "2.10.0"])
+def test_old_torch_skips_native_import(monkeypatch, version):
+    monkeypatch.setattr(torch, "__version__", version)
+    original_import = builtins.__import__
+
+    def import_module(name, *args, **kwargs):
+        if name.startswith("torchcodec"):
+            pytest.fail("Incompatible TorchCodec DLL must not be loaded")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_module)
+    monkeypatch.setattr(audio, "_decode_audio_pyav", lambda path: (path, 32000))
+    assert audio._decode_audio("test.wav") == ("test.wav", 32000)
+
+
 @pytest.mark.parametrize("error_type", [ImportError, OSError, RuntimeError])
 def test_unavailable_native_runtime_is_cached(monkeypatch, error_type):
+    monkeypatch.setattr(torch, "__version__", "2.11.0")
     original_import = builtins.__import__
     attempts = []
 

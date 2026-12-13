@@ -55,6 +55,14 @@ def _decode_audio_frames(container, stream, path: str):
 def _get_torchcodec_decoder():
     """Cache native runtime availability, including incompatible Torch/FFmpeg builds."""
     try:
+        import torch
+
+        # TorchCodec 0.17 needs the PyTorch 2.11 stable ABI. Windows can show
+        # a modal DLL error before Python can catch an incompatible import.
+        if tuple(map(int, torch.__version__.split(".")[:2])) < (2, 11):
+            logging.debug("PyTorch %s: using PyAV audio decoding", torch.__version__)
+            return None
+
         from torchcodec.decoders import AudioDecoder
 
         return AudioDecoder
