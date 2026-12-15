@@ -79,11 +79,13 @@ def teacher_targets(
     Stored spectrograms must match the teachers' source representation. Linear
     features are converted to dB per teacher when its checkpoint requests it,
     using its power, top_db, and db_power settings, without training augmentation.
+    Each checkpoint must cover the store classes. Outputs are selected in store order.
     For an ensemble directory, probabilities are averaged across all checkpoints.
     Targets are written batch by batch into a new indexed store directory.
     Segment arrays use float32; optional SED frame arrays use float16.
     The output directory must not already exist. Calibration and application-level
-    filtering are not applied.
+    filtering are not applied. The manifest reports peak exported scores on labeled
+    positives when training labels are supplied.
 
     Args:
     - train_pickle_path (str): Path to an indexed training store or legacy training pickle.
@@ -140,6 +142,7 @@ def _generate_targets(
 
     from britekit.core.audio_util import convert_to_db
     from britekit.core.convert_pickles import _manifest, _save
+    from britekit.core.teacher_target_stats import TeacherTargetStats
     from britekit.core.indexed_store import read_store
     from britekit.models import model_loader
 
@@ -332,7 +335,7 @@ def _generate_targets(
             model_class_indexes.append(
                 np.asarray([model_codes.index(class_codes[i]) for i in label_indexes])
             )
-        elif classes_path is not None or code_mapping:
+        else:
             missing_codes = sorted(set(class_codes) - set(model_codes))
             if len(model_codes) != len(set(model_codes)) or missing_codes:
                 raise ValueError(
@@ -341,10 +344,6 @@ def _generate_targets(
                 )
             model_class_indexes.append(
                 np.asarray([model_codes.index(code) for code in class_codes])
-            )
-        elif model_codes != class_codes:
-            raise ValueError(
-                "Teacher ensemble checkpoints do not have identical class codes and ordering"
             )
         models.append(model)
 
@@ -394,6 +393,11 @@ def _generate_targets(
         None
         if frame_labels_only
         else mapped_output("probabilities", (len(specs), len(class_codes)), np.float32)
+    )
+    stats = TeacherTargetStats(
+        class_codes,
+        None if frame_labels_only else training_data.get("spec_class_indexes"),
+        len(specs),
     )
     frame_probabilities = None
     expected_has_frames = None
@@ -447,7 +451,18 @@ def _generate_targets(
                     raise ValueError(
                         "Frame outputs must be finite probabilities in [0, 1]"
                     )
-            elif classes_path is not None or code_mapping:
+            else:
+                expected_shape = (end - start, len(model.train_class_codes))
+                if np.shape(segment_scores) != expected_shape:
+                    raise ValueError(
+                        f"Unexpected teacher segment output shape: {np.shape(segment_scores)}"
+                    )
+                if frames is not None and (
+                    np.ndim(frames) != 3 or np.shape(frames)[:2] != expected_shape
+                ):
+                    raise ValueError(
+                        f"Unexpected teacher frame output shape: {np.shape(frames)}"
+                    )
                 indexes = model_class_indexes[model_index]
                 segment_scores = np.asarray(segment_scores)[:, indexes]
                 if frames is not None:
@@ -541,6 +556,12 @@ def _generate_targets(
                 )
         elif frame_probabilities is not None:
             raise ValueError("Teacher frame outputs disappeared between batches")
+        if probabilities is not None:
+            stats.update(
+                range(start, end),
+                probabilities[start:end],
+                None if frame_probabilities is None else frame_probabilities[start:end],
+            )
         batch_number = start // batch_size + 1
         if (
             batch_number == 1
@@ -577,6 +598,8 @@ def _generate_targets(
         "teacher": {
             "path": str(teacher_path),
             "ensemble_method": "mean_probability",
+            "positive_target_stats": stats.summary(),
+            "code_mapping": code_mapping,
             "hard_labels": hard is not None,
             "hard_threshold": hard,
             "checkpoints": [

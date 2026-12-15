@@ -43,7 +43,7 @@ class BirdNetPredictor:
         self,
         checkpoint: Path | str,
         class_codes: Sequence[str],
-        class_indices: Mapping[str, int],
+        class_indices: Mapping[str, int | Sequence[int]],
         *,
         label_count: int,
         device: str = "cpu",
@@ -75,15 +75,26 @@ class BirdNetPredictor:
         self._class_coverage = np.array(
             [code in class_indices for code in self.class_codes], dtype=bool
         )
-        sources = []
-        for code in self.class_codes:
+        sources: list[int] = []
+        direct_sources = []
+        maxima = []
+        for column, code in enumerate(self.class_codes):
             if code in class_indices:
-                index = class_indices[code]
-                if not 0 <= index < label_count:
+                mapped = class_indices[code]
+                indices = (
+                    [mapped] if isinstance(mapped, (int, np.integer)) else list(mapped)
+                )
+                if not indices or any(not 0 <= i < label_count for i in indices):
                     raise InferenceError(
-                        f"Invalid BirdNET label index {index} for {code}"
+                        f"Invalid BirdNET label index for {code}: {mapped}"
                     )
-                sources.append(index)
+                first = len(sources)
+                sources.extend(indices)
+                direct_sources.append(first)
+                if len(indices) > 1:
+                    maxima.append((column, slice(first, len(sources))))
+        self._direct_sources = direct_sources
+        self._maxima = maxima
 
         try:
             self._model = torch.jit.load(
@@ -156,7 +167,9 @@ class BirdNetPredictor:
                     end,
                     window_duration=_SEGMENT_SECONDS,
                 )
-                scores[:, self._class_coverage] = pooled
+                scores[:, self._class_coverage] = pooled[:, self._direct_sources]
+                for column, group in self._maxima:
+                    scores[:, column] = pooled[:, group].max(axis=1)
         return BirdNetFrameMap(scores, frame_coverage, self._class_coverage.copy())
 
     def _predict_segments(self, audio: np.ndarray) -> np.ndarray:

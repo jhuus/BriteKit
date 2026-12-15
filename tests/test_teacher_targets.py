@@ -71,6 +71,7 @@ def source_pickle(tmp_path):
         "class_codes": ["a", "b"],
         "spec_values": [np.arange(6, dtype=np.float32) for _ in range(3)],
         "spec_segment_ids": [10, 20, 30],
+        "spec_class_indexes": [[0], [0, 1], [1]],
     }
     with path.open("wb") as file:
         pickle.dump(data, file)
@@ -134,6 +135,16 @@ def test_teacher_targets_averages_ensemble_and_writes_metadata(
         float(0.3 >= hard) if hard is not None else 0.3,
         atol=0.001,
     )
+    stats = output["teacher"]["positive_target_stats"]
+    for code in ("a", "b"):
+        assert stats[code]["positive_segments"] == 2
+        assert stats[code]["frame_max"] == float(output["frame_probabilities"][0, 0, 0])
+        assert stats[code]["segment_max"] == float(output["probabilities"][0, 0])
+    if hard == 1:
+        assert (
+            "Class b: frame_max is zero across all 2 labeled positive segments"
+            in caplog.text
+        )
     assert output["teacher"]["hard_labels"] == (hard is not None)
     assert output["teacher"]["hard_threshold"] == hard
     assert [item["name"] for item in output["teacher"]["checkpoints"]] == [
@@ -158,7 +169,7 @@ def test_teacher_targets_rejects_class_mismatch(monkeypatch, tmp_path, source_pi
     )
     monkeypatch.setattr(
         "britekit.models.model_loader.load_from_checkpoint",
-        lambda _, **kwargs: FakeModel(["b", "a"], 0.5),
+        lambda _, **kwargs: FakeModel(["b", "extra"], 0.5),
     )
 
     with pytest.raises(ValueError, match="class codes"):
@@ -349,9 +360,10 @@ def test_teacher_targets_matches_training_preprocessing_with_real_checkpoint(
     assert runtime_cfg == BaseConfig()
 
 
+@pytest.mark.parametrize("with_mapping", [True, False])
 @pytest.mark.parametrize("hard", [None, 0.5])
 def test_teacher_targets_selects_and_aligns_class_subset(
-    monkeypatch, tmp_path, source_pickle, hard
+    monkeypatch, tmp_path, source_pickle, hard, with_mapping
 ):
     checkpoint_dir = tmp_path / "ensemble"
     checkpoint_dir.mkdir()
@@ -362,7 +374,7 @@ def test_teacher_targets_selects_and_aligns_class_subset(
     classes.write_text("Name,Code\nSecond,b\nFirst,a\n")
     models = iter(
         [
-            FakeModel(["extra", "b", "old_a"], 0),
+            FakeModel(["extra", "b", "old_a" if with_mapping else "a"], 0),
             FakeModel(["a", "extra", "b"], 0),
         ]
     )
@@ -397,8 +409,8 @@ def test_teacher_targets_selects_and_aligns_class_subset(
         str(checkpoint_dir),
         str(output_path),
         device="cpu",
-        classes_path=str(classes),
-        code_mapping={"old_a": "a"},
+        classes_path=str(classes) if with_mapping else None,
+        code_mapping={"old_a": "a"} if with_mapping else None,
         hard=hard,
     )
     output = read_output(output_path)
