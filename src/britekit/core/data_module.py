@@ -357,14 +357,9 @@ class DataModule(LightningDataModule):
             raise ValueError(
                 f"Unsupported teacher-target format version: {data['format_version']}"
             )
-        if list(data["class_codes"]) != list(class_codes):
-            raise ValueError(
-                "Teacher-target class codes and ordering do not match training data"
-            )
-
         target_ids = list(data["segment_ids"])
         probabilities = np.asarray(data["probabilities"], dtype=np.float32)
-        expected_shape = (len(target_ids), len(class_codes))
+        expected_shape = (len(target_ids), len(data["class_codes"]))
         if probabilities.shape != expected_shape:
             raise ValueError(
                 f"Teacher probabilities have shape {probabilities.shape}, expected {expected_shape}"
@@ -380,7 +375,7 @@ class DataModule(LightningDataModule):
         frame_probabilities = np.asarray(data["frame_probabilities"])
         if not np.issubdtype(frame_probabilities.dtype, np.floating):
             raise ValueError("Teacher frame probabilities must be floating point")
-        expected_frame_prefix = (len(target_ids), len(class_codes))
+        expected_frame_prefix = (len(target_ids), len(data["class_codes"]))
         if (
             frame_probabilities.ndim != 3
             or frame_probabilities.shape[:2] != expected_frame_prefix
@@ -399,6 +394,17 @@ class DataModule(LightningDataModule):
         if len(target_ids) != len(set(target_ids)):
             raise ValueError("Teacher-target pickle contains duplicate segment IDs")
 
+        if list(data["class_codes"]) != list(class_codes):
+            return align_targets(
+                {
+                    **data,
+                    "probabilities": probabilities,
+                    "frame_probabilities": frame_probabilities,
+                    "segment_ids": np.asarray(target_ids),
+                },
+                class_codes,
+                segment_ids,
+            )
         target_indexes = {segment_id: i for i, segment_id in enumerate(target_ids)}
         available = np.array([sid in target_indexes for sid in segment_ids], dtype=bool)
         if not available.all():

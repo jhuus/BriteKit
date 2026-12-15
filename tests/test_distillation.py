@@ -333,3 +333,39 @@ def test_merge_with_missing_teacher_uses_hard_supervision(
     assert item["frame_label_mask"].item() == 1
     if augmentation == "simple_merge":
         torch.testing.assert_close(item["segment_labels"], torch.ones(2))
+
+
+def test_subset_distillation_preserves_clip_only_and_manual_supervision(
+    distillation_cfg,
+):
+    model = _model(distillation_cfg)
+    # Class 0 is covered. Class 1 has a clip label on both rows and a
+    # real temporal annotation only on the second row.
+    seg = torch.zeros(2, 2, requires_grad=True)
+    frames = torch.zeros(2, 2, 2, requires_grad=True)
+    hard = torch.tensor([[0.0, 1.0], [0.0, 1.0]])
+
+    def gradients(value):
+        teacher = torch.full_like(seg, value)
+        loss = model._calc_loss(
+            seg,
+            frames,
+            hard,
+            hard,
+            hard[:, None].expand(-1, 2, -1),
+            teacher,
+            teacher[:, None].expand(-1, 2, -1),
+            hard_segment_mask=torch.zeros(2),
+            teacher_target_mask=torch.ones(2),
+            teacher_class_mask=torch.tensor([[True, False]] * 2),
+            annotated_frame_classes=torch.tensor([[False, False], [False, True]]),
+        )
+        return torch.autograd.grad(loss, (seg, frames))
+
+    low, high = gradients(0.1), gradients(0.9)
+    for a, b in zip(low, high):
+        torch.testing.assert_close(a[:, 1], b[:, 1])
+        assert (a[:, 0] > b[:, 0]).all()
+    torch.testing.assert_close(low[0][0, 1], torch.tensor(-0.5 / 4))
+    assert (low[1][0, 1] == 0).all()
+    assert (low[1][1, 1] < 0).all()

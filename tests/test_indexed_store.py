@@ -206,11 +206,11 @@ def test_train_cli_accepts_store_directories(stores, monkeypatch):
     )
 
 
-def test_teacher_class_order_mismatch_fails(stores):
+def test_unknown_teacher_class_fails(stores):
     cfg, root = stores
     path = root / "teacher-targets/manifest.json"
     manifest = json.loads(path.read_text())
-    manifest["metadata"]["class_codes"].reverse()
+    manifest["metadata"]["class_codes"][0] = "unknown"
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="class codes"):
         module(cfg, root)
@@ -234,3 +234,16 @@ def test_legacy_yaml_data_keys_are_normalized(tmp_path, monkeypatch, old, new):
     )
     with pytest.raises(ValueError, match=f"Use only train.{new}"):
         config_loader.get_config(str(config))
+
+
+def test_subset_targets_align_codes_and_missing_rows(stores):
+    from britekit.core.indexed_store import align_targets
+
+    _, root = stores
+    data = read_store(str(root / "teacher-targets"), "teacher-targets")
+    targets, frames, available = align_targets(data, ["N", "extra", "B"], [10, 20])
+    assert available.tolist() == [True, False]
+    assert targets.class_mask.tolist() == [True, False, True]
+    np.testing.assert_allclose(targets[0], [0.2, 0, 0.1])
+    np.testing.assert_allclose(frames[0][[2, 0]], data["frame_probabilities"][1])
+    assert not targets[1].any()

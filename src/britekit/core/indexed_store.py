@@ -114,9 +114,15 @@ class FrameLabels(Mapping):
 class AlignedTargets:
     """Resolve one target row at a time; missing rows produce zeros on demand."""
 
-    def __init__(self, source, order, dtype=None):
+    def __init__(self, source, order, dtype=None, *, columns=None, class_count=None):
         self.source, self.order = source, order
         self.shape = (len(order), *source.shape[1:])
+        self.columns = columns
+        self.class_mask = None
+        if columns is not None:
+            self.shape = (len(order), class_count, *source.shape[2:])
+            self.class_mask = np.zeros(class_count, dtype=bool)
+            self.class_mask[columns] = True
         self.dtype = np.dtype(dtype or source.dtype)
 
     def __getitem__(self, index):
@@ -126,6 +132,10 @@ class AlignedTargets:
         value = np.array(self.source[row], dtype=self.dtype, copy=True)
         if not np.isfinite(value).all() or np.any((value < 0) | (value > 1)):
             raise ValueError(f"Invalid teacher probabilities at source row {row}")
+        if self.columns is not None:
+            expanded = np.zeros(self.shape[1:], dtype=self.dtype)
+            expanded[self.columns] = value
+            return expanded
         return value
 
 
@@ -200,12 +210,20 @@ def read_store(path: str, kind: str) -> dict[str, Any]:
 
 
 def align_targets(data, class_codes, segment_ids):
-    if data.get("format_version") != 2 or list(data["class_codes"]) != list(
-        class_codes
+    codes = list(data["class_codes"])
+    if data.get("format_version") != 2:
+        raise ValueError("Unsupported teacher-target format version")
+    student = {code: i for i, code in enumerate(class_codes)}
+    if (
+        not codes
+        or len(set(codes)) != len(codes)
+        or len(student) != len(class_codes)
+        or set(codes) - student.keys()
     ):
         raise ValueError(
-            "Teacher-target version or class codes and ordering do not match training data"
+            "Teacher class codes must be unique and present in the student"
         )
+    columns = None if codes == list(class_codes) else [student[code] for code in codes]
     ids = data["segment_ids"][:]
     sort_order = np.argsort(ids)
     sorted_ids = ids[sort_order]
@@ -221,7 +239,18 @@ def align_targets(data, class_codes, segment_ids):
     order = np.full(len(wanted), -1, dtype=np.int64)
     order[available] = sort_order[positions[available]]
     return (
-        AlignedTargets(data["probabilities"], order, np.float32),
-        AlignedTargets(data["frame_probabilities"], order),
+        AlignedTargets(
+            data["probabilities"],
+            order,
+            np.float32,
+            columns=columns,
+            class_count=len(student),
+        ),
+        AlignedTargets(
+            data["frame_probabilities"],
+            order,
+            columns=columns,
+            class_count=len(student),
+        ),
         available,
     )

@@ -332,6 +332,8 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
             hard_segment_mask,
             frame_label_mask,
             teacher_target_mask,
+            batch.get("teacher_class_mask"),
+            batch.get("annotated_frame_classes"),
         )
 
         if frame_logits is not None and self.cfg.train.offpeak_weight > 0:
@@ -687,8 +689,19 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
         hard_segment_mask=None,
         frame_label_mask=None,
         teacher_target_mask=None,
+        teacher_class_mask=None,
+        annotated_frame_classes=None,
     ):
-        segment_losses = self._loss_per_sample(seg_logits, seg_labels)
+        subset = teacher_class_mask is not None
+        if subset:
+            if not self.multi_label:
+                raise ValueError("Subset distillation requires a multi-label student")
+            covered = teacher_class_mask.bool() & teacher_target_mask.bool()[:, None]
+            hard_segment_mask = (
+                hard_segment_mask[:, None] if hard_segment_mask is not None else None
+            )
+            teacher_target_mask = covered
+        segment_losses = self._loss_per_sample(seg_logits, seg_labels, per_class=subset)
 
         if teacher_labels is not None:
             weight = self.cfg.train.distillation_weight
@@ -699,7 +712,10 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
                 raise ValueError("distillation_temperature must be greater than 0")
             softened_targets = self._soften_targets(teacher_labels, temperature)
             teacher_losses = self._loss_per_sample(
-                seg_logits / temperature, softened_targets, focal=False
+                seg_logits / temperature,
+                softened_targets,
+                focal=False,
+                per_class=subset,
             )
             teacher_losses *= temperature**2
             blended_losses = (1 - weight) * segment_losses + weight * teacher_losses
@@ -727,7 +743,7 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
             else:
                 frame_labels = seg_labels.unsqueeze(-1).expand(B, C, T).transpose(1, 2)
             frame_losses = self._binary_loss(frame_logits.transpose(1, 2), frame_labels)
-            frame_losses = frame_losses.mean(dim=(1, 2))
+            frame_losses = frame_losses.mean(dim=1 if subset else (1, 2))
 
             if teacher_frame_labels is not None:
                 teacher_frames = teacher_frame_labels.permute(0, 2, 1)
@@ -754,9 +770,19 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
                     )
                 # Keep the original denominator: downweighting negatives also
                 # reduces the teacher frame contribution relative to segment loss.
-                teacher_frame_losses = teacher_frame_losses.mean(dim=(1, 2))
+                teacher_frame_losses = teacher_frame_losses.mean(
+                    dim=1 if subset else (1, 2)
+                )
                 teacher_frame_losses *= temperature**2
-                if frame_label_mask is not None:
+                if subset:
+                    # Genuine temporal annotations take precedence. Only covered
+                    # classes can receive teacher frame supervision elsewhere.
+                    frame_losses = torch.where(
+                        covered & ~annotated_frame_classes,
+                        teacher_frame_losses,
+                        frame_losses,
+                    )
+                elif frame_label_mask is not None:
                     use_hard_frames = frame_label_mask.bool()
                     if teacher_target_mask is not None:
                         use_hard_frames = use_hard_frames | ~teacher_target_mask.bool()
@@ -770,6 +796,10 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
             sample_losses = (
                 1 - frame_weight
             ) * segment_losses + frame_weight * frame_losses
+            if subset:
+                sample_losses = torch.where(
+                    covered | annotated_frame_classes, sample_losses, segment_losses
+                )
             loss = sample_losses.mean()
         else:
             loss = segment_losses.mean()
@@ -797,13 +827,13 @@ class BaseModel(_ModelBase):  # type: ignore[misc,valid-type]
             losses = losses * alpha_t * (1 - pt).pow(self.cfg.train.focal_gamma)
         return losses
 
-    def _loss_per_sample(self, logits, labels, focal=True):
+    def _loss_per_sample(self, logits, labels, focal=True, per_class=False):
         """Calculate classification loss while retaining the batch dimension."""
         if self.multi_label:
             losses = self._binary_loss(logits, labels, focal=focal)
             if self.loss_fn.weight is not None:
                 losses = losses * self.loss_fn.weight.to(losses.device)
-            return losses.mean(dim=1)
+            return losses if per_class else losses.mean(dim=1)
 
         return F.cross_entropy(
             logits,

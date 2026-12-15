@@ -80,6 +80,10 @@ class SpectrogramDataset(Dataset):
                 "teacher_targets must have shape "
                 f"({len(compressed_specs)}, {num_classes}), got {teacher_targets.shape}"
             )
+        mask = getattr(teacher_targets, "class_mask", None)
+        self.teacher_class_mask = (
+            torch.from_numpy(mask) if mask is not None and not mask.all() else None
+        )
         self.teacher_targets = teacher_targets
         if teacher_target_mask is not None:
             if teacher_targets is None or teacher_target_mask.shape != (
@@ -308,6 +312,19 @@ class SpectrogramDataset(Dataset):
             supervision_mask = float(has_frame_label or not has_teacher_target)
             item["hard_segment_mask"] = torch.tensor(supervision_mask)
             item["frame_label_mask"] = torch.tensor(supervision_mask)
+        if self.teacher_class_mask is not None:
+            item["teacher_class_mask"] = self.teacher_class_mask
+            # Stored curves annotate one focal class. Synthetic/broadcast frame
+            # labels are not temporal annotations for clip-only classes.
+            annotated = torch.zeros(self.num_classes, dtype=torch.bool)
+            sources = [idx] if not mixup else []
+            if mixup and merged_frames is not None:
+                sources = [idx, other_index]
+            for source in sources:
+                labels = self.class_indexes[source]
+                if len(labels) == 1 and self._has_frame_label(source):
+                    annotated[labels[0]] = True
+            item["annotated_frame_classes"] = annotated
         if teacher_tensor is not None:
             item["teacher_segment_labels"] = teacher_tensor
             item["teacher_target_mask"] = torch.tensor(float(has_teacher_target))
