@@ -26,12 +26,15 @@ def _plot_recording(
     ndims: bool,
     power: Optional[float] = None,
     offsets_override: Optional[list] = None,
+    csv_image_stem: Optional[str] = None,
 ):
     from britekit.core.plot import plot_spec
 
     logging.info(f'Processing "{input_path}"')
     signal, rate = audio.load(input_path)
     if signal is None:
+        if csv_image_stem is not None:
+            raise ValueError(f"Failed to read {input_path}")
         logging.error(f"Failed to read {input_path}")
         quit()
 
@@ -81,16 +84,135 @@ def _plot_recording(
             offsets, spec_duration=cfg.audio.spec_duration
         )
         if specs is None:
+            if csv_image_stem is not None:
+                raise ValueError(f"Failed to extract spectrograms from {input_path}")
             logging.error(f'Error: failed to extract spectrogram from "{input_path}".')
             return
 
         for i, spec in enumerate(specs):
             if power is not None:
                 spec **= power
-            image_path = os.path.join(
-                output_path, f"{Path(input_path).stem}-{offsets[i]:.1f}.jpeg"
+            filename = (
+                f"{csv_image_stem}-{offsets[i]}.jpeg"
+                if csv_image_stem is not None
+                else f"{Path(input_path).stem}-{offsets[i]:.1f}.jpeg"
             )
+            image_path = os.path.join(output_path, filename)
             plot_spec(spec, image_path, show_dims=not ndims)
+
+
+def plot_by_csv(
+    rec_dir: str,
+    csv_path: str,
+    output_path: str,
+    cfg_path: Optional[str] = None,
+    ndims: bool = False,
+    power: Optional[float] = None,
+):
+    """Plot the recording segments listed in an extract-by-csv file.
+
+    Each row supplies a recording filename or stem and a start offset in seconds.
+    Write one JPEG per distinct recording and offset using the configured segment
+    duration and spectrogram settings. Use full filenames for ambiguous stems.
+    """
+    import csv
+    import math
+    from collections import defaultdict
+    from britekit.core.audio import Audio
+
+    files = {Path(p).name: Path(p) for p in util.get_audio_files(rec_dir)}
+    stems: dict[str, list[Path]] = defaultdict(list)
+    for candidate in files.values():
+        stems[candidate.stem].append(candidate)
+    jobs: dict[Path, dict[float, None]] = {}
+    with open(csv_path, encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if not {"recording", "offset"}.issubset(reader.fieldnames or []):
+            raise ValueError("CSV requires recording and offset columns")
+        for row in reader:
+            key = row["recording"]
+            path = files.get(key)
+            if path is None:
+                matches = stems.get(key, [])
+                if len(matches) != 1:
+                    reason = (
+                        "ambiguous stem; use a filename"
+                        if matches
+                        else "recording not found"
+                    )
+                    raise ValueError(f"CSV line {reader.line_num}: {key!r}: {reason}")
+                path = matches[0]
+            try:
+                offset = float(row["offset"])
+                if not math.isfinite(offset):
+                    raise ValueError
+            except (ValueError, TypeError):
+                raise ValueError(
+                    f"CSV line {reader.line_num}: invalid offset {row['offset']!r}"
+                ) from None
+            jobs.setdefault(path, {})[offset] = None
+
+    cfg = get_config(cfg_path)
+    audio = Audio(cfg=cfg)
+    Path(output_path).mkdir(parents=True, exist_ok=True)
+    for path, offsets in jobs.items():
+        stem = path.name if len(stems[path.stem]) > 1 else path.stem
+        _plot_recording(
+            cfg,
+            audio,
+            str(path),
+            output_path,
+            False,
+            0,
+            ndims,
+            power,
+            offsets_override=list(offsets),
+            csv_image_stem=stem,
+        )
+
+
+@click.command(name="plot-by-csv", help=plot_by_csv.__doc__)
+@click.option(
+    "-i",
+    "--input",
+    "--rec-dir",
+    "rec_dir",
+    type=click.Path(exists=True, file_okay=False),
+    required=True,
+    help="Directory containing the recordings.",
+)
+@click.option(
+    "--csv",
+    "csv_path",
+    type=click.Path(exists=True, dir_okay=False),
+    required=True,
+    help="CSV with recording and offset columns.",
+)
+@click.option(
+    "-o",
+    "--output",
+    "output_path",
+    type=click.Path(file_okay=False),
+    required=True,
+    help="Directory for spectrogram JPEGs.",
+)
+@click.option(
+    "-c",
+    "--cfg",
+    "cfg_path",
+    type=click.Path(exists=True, dir_okay=False),
+    help="YAML configuration overrides.",
+)
+@click.option("--ndims", is_flag=True, help="Hide the time and frequency axes.")
+@click.option(
+    "--power", type=float, help="Raise the displayed spectrogram to this power."
+)
+def _plot_by_csv_cmd(**kwargs):
+    util.set_logging()
+    try:
+        plot_by_csv(**kwargs)
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def plot_db(

@@ -27,7 +27,7 @@ from ._init import init
 from ._migrate_occurrence import migrate_occurrence
 from ._pickle import export_training, pickle_frame, pickle_occurrence, pickle_train
 from ._pickle_frame_infer import pickle_frame_infer
-from ._plot import plot_db, plot_dir, plot_occlude, plot_rec, plot_test
+from ._plot import plot_by_csv, plot_db, plot_dir, plot_occlude, plot_rec, plot_test
 from ._plot_frame import plot_frame
 from ._reextract import reextract
 from ._reports import rpt_ann, rpt_db, rpt_epochs, rpt_iou, rpt_labels, rpt_test
@@ -78,6 +78,7 @@ __all__ = [
     "pickle_frame_infer",
     "pickle_occurrence",
     "pickle_train",
+    "plot_by_csv",
     "plot_db",
     "plot_dir",
     "plot_occlude",
