@@ -14,7 +14,12 @@ from britekit.core.base_config import BaseConfig
 from britekit.core.config_loader import get_config
 from britekit.core.exceptions import InferenceError
 from britekit.core.frame_grid import frame_count
-from britekit.core.score_labeler import Label as Label, ScoreLabeler
+from britekit.core.score_labeler import (
+    DEFAULT_TEMPERATURE,
+    Label as Label,
+    ScoreLabeler,
+    validate_temperature,
+)
 from britekit.core import util
 
 
@@ -32,7 +37,7 @@ class Predictor(ScoreLabeler):
         model_path: str,
         device: Optional[str] = None,
         cfg: Optional[BaseConfig] = None,
-        quantile: Optional[float] = None,
+        temperature: float = DEFAULT_TEMPERATURE,
         audio_overrides: Optional[Mapping[str, Any]] = None,
     ):
         """
@@ -44,13 +49,14 @@ class Predictor(ScoreLabeler):
         - device (str, optional): Device to use for inference ('cuda', 'cpu', or 'mps').
             If None, automatically selects the best available device.
         - cfg (BaseConfig, optional): If specified, use this config.
-        - quantile (float, optional): If specified, use this quantile instead of max when
-            converting SED frames to fixed-length segments.
+        - temperature (float): Positive temperature for normalized log-sum-exp pooling
+            of SED frames into fixed-length segments. Defaults to 0.015.
         - audio_overrides (mapping, optional): Explicit audio settings that take precedence
             over checkpoint metadata.
         """
         from britekit.core.audio import Audio
 
+        self.temperature = validate_temperature(temperature)
         self.cfg = deepcopy(cfg if cfg is not None else get_config())
         self.audio_overrides = dict(audio_overrides or {})
 
@@ -65,7 +71,6 @@ class Predictor(ScoreLabeler):
         self.normalized_specs: Optional[np.ndarray] = None
         self.unnormalized_specs: Optional[np.ndarray] = None
 
-        self.quantile = quantile
         self.device = device or util.get_device()
         if self.device == "cpu" and importlib.util.find_spec("openvino") is not None:
             import openvino as ov

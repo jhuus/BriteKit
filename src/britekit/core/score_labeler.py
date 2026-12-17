@@ -4,9 +4,19 @@ import logging
 from typing import Any, cast
 
 import numpy as np
+from scipy.special import logsumexp
 
 from britekit.core.base_config import BaseConfig
 from britekit.core.exceptions import InferenceError
+
+
+DEFAULT_TEMPERATURE = 0.015
+
+
+def validate_temperature(temperature: float) -> float:
+    if not np.isfinite(temperature) or temperature <= 0:
+        raise ValueError("temperature must be finite and positive")
+    return temperature
 
 
 class Label:
@@ -29,6 +39,7 @@ class ScoreLabeler:
         class_codes: list[str],
         class_alt_names: list[str],
         class_alt_codes: list[str],
+        temperature: float = DEFAULT_TEMPERATURE,
     ) -> None:
         self.cfg = cfg
         self.class_names: list[str] | None = class_names
@@ -37,7 +48,7 @@ class ScoreLabeler:
         self.class_alt_codes: list[str] | None = class_alt_codes
         self.last_frame_map: Any = None
         self.labels: Any = None
-        self.quantile: float | None = None
+        self.temperature = validate_temperature(temperature)
 
     def get_segment_labels(
         self, scores, start_times: list[float]
@@ -193,11 +204,14 @@ class ScoreLabeler:
                 num_segments, frames_per_segment, num_classes
             )
 
-            # Fast reduction over frames to (segments, classes)
-            if self.quantile is None:
-                seg_scores = np.max(seg_view, axis=1)
-            else:
-                seg_scores = np.quantile(seg_view, self.quantile, axis=1)
+            # Normalized log-sum-exp over real frames only.
+            temperature = self.temperature
+            counts = np.full((num_segments, 1), frames_per_segment, dtype=np.float32)
+            scaled = np.divide(seg_view, temperature, dtype=np.float32)
+            if pad:
+                counts[-1] -= pad
+                scaled[-1, -pad:, :] = -np.inf
+            seg_scores = temperature * (logsumexp(scaled, axis=1) - np.log(counts))
 
             # Precompute segment times once
             segment_starts = np.arange(num_segments, dtype=np.float32) * segment_len
