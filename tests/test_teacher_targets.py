@@ -593,7 +593,10 @@ def test_existing_destination_refused_before_loading(monkeypatch, tmp_path):
     assert (output / "keep").read_text() == "original"
 
 
-def test_teacher_cli_accepts_indexed_directories(monkeypatch, tmp_path, indexed_source):
+@pytest.mark.parametrize("clip", [None, 0.4, 0.6])
+def test_teacher_cli_accepts_indexed_directories(
+    monkeypatch, tmp_path, indexed_source, clip
+):
     from click.testing import CliRunner
 
     checkpoint = tmp_path / "teacher.ckpt"
@@ -610,10 +613,17 @@ def test_teacher_cli_accepts_indexed_directories(monkeypatch, tmp_path, indexed_
             str(output),
             "--device",
             "cpu",
+            *([] if clip is None else ["--clip", str(clip)]),
         ],
     )
     assert result.exit_code == 0, result.output
-    assert read_output(output)["probabilities"].shape == (3, 2)
+    targets = read_output(output)
+    assert targets["probabilities"].shape == (3, 2)
+    assert targets["teacher"]["clip_threshold"] == (clip or 0)
+    np.testing.assert_allclose(targets["probabilities"][:], 0.4 if clip is None else 0)
+    np.testing.assert_allclose(
+        targets["frame_probabilities"][:], 0 if clip == 0.6 else 0.6, atol=0.001
+    )
 
 
 def test_store_fingerprint_is_deterministic_and_covers_content(

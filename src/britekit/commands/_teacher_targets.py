@@ -71,6 +71,7 @@ def teacher_targets(
     classes_path: Optional[str] = None,
     code_mapping: Optional[dict[str, str]] = None,
     hard: Optional[float] = None,
+    clip: float = 0.0,
 ) -> None:
     """
     Generate segment and frame targets from a checkpoint or ensemble.
@@ -99,6 +100,7 @@ def teacher_targets(
       training pickle's class order. Teachers may contain additional classes.
     - hard (float, optional): Threshold ensemble probabilities at this value in [0, 1].
       Omit to retain soft probabilities.
+    - clip (float): Zero final segment and frame scores at or below this value.
     - code_mapping (dict, optional): Map checkpoint codes to training codes,
       for example {"BADO": "BAOW"}. Output codes retain the training names.
     """
@@ -116,6 +118,7 @@ def teacher_targets(
             classes_path=classes_path,
             code_mapping=code_mapping,
             hard=hard,
+            clip=clip,
             store_directory=directory,
             resources=resources,
         )
@@ -132,6 +135,7 @@ def _generate_targets(
     classes_path: Optional[str] = None,
     code_mapping: Optional[dict[str, str]] = None,
     hard: Optional[float] = None,
+    clip: float = 0.0,
     frame_labels_only: bool = False,
     full_segment_classes: Optional[list[str]] = None,
     store_directory: Optional[Path] = None,
@@ -148,6 +152,8 @@ def _generate_targets(
 
     if hard is not None and not 0 <= hard <= 1:
         raise ValueError("hard threshold must be between 0 and 1")
+    if not 0 <= clip <= 1:
+        raise ValueError("clip must be between 0 and 1")
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
     if full_segment_classes is not None:
@@ -557,6 +563,11 @@ def _generate_targets(
         elif frame_probabilities is not None:
             raise ValueError("Teacher frame outputs disappeared between batches")
         if probabilities is not None:
+            if clip:
+                for targets in (probabilities, frame_probabilities):
+                    if targets is not None:
+                        batch = targets[start:end]
+                        batch[batch <= clip] = 0
             stats.update(
                 range(start, end),
                 probabilities[start:end],
@@ -602,6 +613,7 @@ def _generate_targets(
             "code_mapping": code_mapping,
             "hard_labels": hard is not None,
             "hard_threshold": hard,
+            "clip_threshold": clip,
             "checkpoints": [
                 {
                     "name": path.name,
@@ -681,6 +693,13 @@ def _write_targets(destination: Path, output) -> None:
     help="Map a checkpoint code to a training code, e.g. BADO=BAOW. Repeat as needed.",
 )
 @click.option(
+    "--clip",
+    type=click.FloatRange(0, 1),
+    default=0.0,
+    show_default=True,
+    help="Zero final segment and frame scores at or below this value after any --hard conversion. Use 0 to disable.",
+)
+@click.option(
     "--hard",
     type=click.FloatRange(0, 1),
     default=None,
@@ -696,6 +715,7 @@ def _teacher_targets_cmd(
     classes_path: Optional[str] = None,
     code_pairs: tuple[str, ...] = (),
     hard: Optional[float] = None,
+    clip: float = 0.0,
 ) -> None:
     code_mapping = {}
     for pair in code_pairs:
@@ -719,4 +739,5 @@ def _teacher_targets_cmd(
         classes_path=classes_path,
         code_mapping=code_mapping,
         hard=hard,
+        clip=clip,
     )
