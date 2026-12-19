@@ -22,6 +22,7 @@ def load_new_model(
     from britekit.models.effnet import EffNetModel
     from britekit.models.gernet import GerNetModel
     from britekit.models.hgnet import HGNetModel
+    from britekit.models.iformer import IFormerModel
     from britekit.models.mobilenet import MobileNet
     from britekit.models.nfnet import NfNetModel
     from britekit.models.repvit import RepVitModel
@@ -69,6 +70,8 @@ def load_new_model(
         model_class = GerNetModel
     elif model_type.startswith("hgnet"):
         model_class = HGNetModel
+    elif model_type.startswith("iformer"):
+        model_class = IFormerModel
     elif model_type.startswith("mobilenet"):
         model_class = MobileNet
     elif model_type.startswith("nfnet"):
@@ -110,6 +113,7 @@ def load_from_checkpoint(
     from britekit.models.effnet import EffNetModel
     from britekit.models.gernet import GerNetModel
     from britekit.models.hgnet import HGNetModel
+    from britekit.models.iformer import IFormerModel
     from britekit.models.mobilenet import MobileNet
     from britekit.models.nfnet import NfNetModel
     from britekit.models.repvit import RepVitModel
@@ -139,6 +143,8 @@ def load_from_checkpoint(
             model_class = GerNetModel
         elif model_type.startswith("hgnet"):
             model_class = HGNetModel
+        elif model_type.startswith("iformer"):
+            model_class = IFormerModel
         elif model_type.startswith("mobilenet"):
             model_class = MobileNet
         elif model_type.startswith("nfnet"):
