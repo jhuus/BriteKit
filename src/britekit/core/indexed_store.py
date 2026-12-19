@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -114,10 +115,20 @@ class FrameLabels(Mapping):
 class AlignedTargets:
     """Resolve one target row at a time; missing rows produce zeros on demand."""
 
-    def __init__(self, source, order, dtype=None, *, columns=None, class_count=None):
+    def __init__(
+        self,
+        source,
+        order,
+        dtype=None,
+        *,
+        columns=None,
+        source_columns=None,
+        class_count=None,
+    ):
         self.source, self.order = source, order
         self.shape = (len(order), *source.shape[1:])
         self.columns = columns
+        self.source_columns = source_columns
         self.class_mask = None
         if columns is not None:
             self.shape = (len(order), class_count, *source.shape[2:])
@@ -129,7 +140,10 @@ class AlignedTargets:
         row = int(self.order[index])
         if row < 0:
             return np.zeros(self.shape[1:], dtype=self.dtype)
-        value = np.array(self.source[row], dtype=self.dtype, copy=True)
+        value = self.source[row]
+        if self.source_columns is not None:
+            value = value[self.source_columns]
+        value = np.array(value, dtype=self.dtype, copy=True)
         if not np.isfinite(value).all() or np.any((value < 0) | (value > 1)):
             raise ValueError(f"Invalid teacher probabilities at source row {row}")
         if self.columns is not None:
@@ -214,15 +228,20 @@ def align_targets(data, class_codes, segment_ids):
     if data.get("format_version") != 2:
         raise ValueError("Unsupported teacher-target format version")
     student = {code: i for i, code in enumerate(class_codes)}
-    if (
-        not codes
-        or len(set(codes)) != len(codes)
-        or len(student) != len(class_codes)
-        or set(codes) - student.keys()
-    ):
-        raise ValueError(
-            "Teacher class codes must be unique and present in the student"
+    if not codes or len(set(codes)) != len(codes) or len(student) != len(class_codes):
+        raise ValueError("Teacher and student class codes must be unique and nonempty")
+    ignored = [code for code in codes if code not in student]
+    if len(ignored) == len(codes):
+        raise ValueError("Teacher and student class codes have no overlap")
+    source_columns = None
+    if ignored:
+        logging.warning(
+            "Ignoring teacher classes absent from training data (%d): %s",
+            len(ignored),
+            ", ".join(ignored),
         )
+        source_columns = [i for i, code in enumerate(codes) if code in student]
+        codes = [codes[i] for i in source_columns]
     columns = None if codes == list(class_codes) else [student[code] for code in codes]
     ids = data["segment_ids"][:]
     sort_order = np.argsort(ids)
@@ -244,12 +263,14 @@ def align_targets(data, class_codes, segment_ids):
             order,
             np.float32,
             columns=columns,
+            source_columns=source_columns,
             class_count=len(student),
         ),
         AlignedTargets(
             data["frame_probabilities"],
             order,
             columns=columns,
+            source_columns=source_columns,
             class_count=len(student),
         ),
         available,

@@ -206,11 +206,34 @@ def test_train_cli_accepts_store_directories(stores, monkeypatch):
     )
 
 
-def test_unknown_teacher_class_fails(stores):
+@pytest.mark.parametrize("suffix", ["", ".pkl"])
+def test_ignore_extra_teacher_classes(stores, suffix, caplog):
+    _, root = stores
+    path = root / f"teacher-targets{suffix}"
+    loader = DataModule.__new__(DataModule)
+    targets, frames, available = loader._load_teacher_targets(
+        str(path), ["extra", "N"], [10, 20]
+    )
+    assert available.tolist() == [True, False]
+    assert targets.class_mask.tolist() == [False, True]
+    np.testing.assert_allclose(targets[0], [0, 0.2])
+    np.testing.assert_allclose(frames[0], [[0, 0, 0], [9 / 32, 10 / 32, 11 / 32]])
+    assert not targets[1].any()
+    assert not frames[1].any()
+    assert (
+        caplog.messages.count(
+            "Ignoring teacher classes absent from training data (1): B"
+        )
+        == 1
+    )
+
+
+@pytest.mark.parametrize("codes", [["X", "Y"], ["N", "N"]])
+def test_invalid_teacher_classes_fail(stores, codes):
     cfg, root = stores
     path = root / "teacher-targets/manifest.json"
     manifest = json.loads(path.read_text())
-    manifest["metadata"]["class_codes"][0] = "unknown"
+    manifest["metadata"]["class_codes"] = codes
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="class codes"):
         module(cfg, root)
