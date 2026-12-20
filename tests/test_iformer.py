@@ -1,6 +1,6 @@
 import lightning.pytorch as pl
 import pytest
-import timm
+from timm.models.iformer import ConvBlock
 import torch
 from torch.nn import functional as F
 
@@ -54,12 +54,13 @@ def save_checkpoint(model, path):
 @pytest.mark.parametrize(
     "model_type,backbone_params",
     [
-        ("iformer.1", 988_680),
-        ("iformer.2", 1_976_616),
-        ("iformer.3", 3_007_708),
-        ("iformer.4", 4_027_684),
-        ("iformer.5", 5_037_248),
-        ("iformer.6", 6_240_928),
+        ("iformer.1", 996_704),
+        ("iformer.2", 1_987_760),
+        ("iformer.3", 3_037_644),
+        ("iformer.4", 3_978_324),
+        ("iformer.4.5", 4_516_236),
+        ("iformer.5", 5_032_216),
+        ("iformer.6", 5_958_104),
     ],
 )
 def test_variant_shapes_parameters_and_training(config, model_type, backbone_params):
@@ -78,20 +79,37 @@ def test_variant_shapes_parameters_and_training(config, model_type, backbone_par
     assert inputs.grad.abs().sum() > 0
     assert model.head.prototypes.grad.abs().sum() > 0
 
+    assert model.backbone.stages[2].blocks[-1].embedding.grad.abs().sum() > 0
 
-def test_baseline_matches_timm(config):
-    config.train.head_type = None
-    torch.manual_seed(99)
-    backbone = new_model(config, "iformer.6").backbone.eval()
-    torch.manual_seed(99)
-    reference = timm.create_model("iformer_s", in_chans=1, num_classes=30).eval()
-    inputs = torch.randn(1, 1, 192, 384)
+
+@pytest.mark.parametrize("size", [1, 2, 3, 4, 4.5, 5, 6])
+def test_spectrogram_architecture(config, size):
+    backbone = new_model(config, f"iformer.{size}").backbone.eval()
+    assert backbone.stem.conv1.c.kernel_size == (5, 3)
+    assert backbone.stem.conv2.c.kernel_size == (5, 3)
+    for i, width in enumerate((5, 3, 3)):
+        for block in backbone.stages[i].blocks:
+            if isinstance(block, ConvBlock):
+                layers = block.mixer.module
+                assert layers[0].c.kernel_size == (7, width)
+                assert layers[1].c.out_channels == layers[0].c.in_channels * (
+                    3 if i == 2 else 4
+                )
     with torch.no_grad():
-        torch.testing.assert_close(backbone(inputs), reference(inputs))
+        for height, width in [(192, 384), (128, 480)]:
+            features = backbone(torch.randn(1, 1, height, width))
+            assert features.shape == (
+                1,
+                backbone.num_features,
+                height // 32,
+                width // 16,
+            )
 
 
-@pytest.mark.parametrize("name", ["iformer.2", "iformer.3.8"])
+@pytest.mark.parametrize("name", ["iformer.2", "iformer.6"])
 def test_checkpoint_roundtrip(config, tmp_path, name):
+    if name == "iformer.6":
+        config.train.head_type = None
     model = new_model(config, name).eval()
     path = tmp_path / "iformer.ckpt"
     save_checkpoint(model, path)
@@ -100,29 +118,3 @@ def test_checkpoint_roundtrip(config, tmp_path, name):
     inputs = torch.randn(1, 1, 192, 384)
     with torch.no_grad():
         torch.testing.assert_close(loaded(inputs), model(inputs))
-
-
-@pytest.mark.parametrize("variant", range(1, 9))
-def test_experiment(config, variant):
-    model = new_model(config, f"iformer.3.{variant}")
-    backbone = model.backbone
-    short = variant in (1, 5, 6, 7, 8)
-    narrow = variant in (2, 5, 6, 7, 8)
-    double = variant in (3, 6, 8)
-    frequency = variant in (4, 7, 8)
-    assert backbone.stem.conv1.c.kernel_size == (5, 3 if short else 5)
-    for i, width in enumerate((5, 3, 3)):
-        layers = backbone.stages[i].blocks[0].mixer.module
-        assert layers[0].c.kernel_size == (7, width if short else 7)
-        assert layers[1].c.out_channels == layers[0].c.in_channels * (
-            3 if i == 2 and narrow else 4
-        )
-    features = backbone(torch.randn(2, 1, 192, 384))
-    assert features.shape == (2, 224, 6, 24 if double else 12)
-    clip, frames = model(torch.randn(2, 1, 128, 480))
-    assert frames.shape == (2, 30, 12)
-    (clip.mean() + frames.mean()).backward()
-    last = backbone.stages[2].blocks[-1]
-    assert hasattr(last, "embedding") == frequency
-    if frequency:
-        assert last.embedding.grad.abs().sum() > 0
