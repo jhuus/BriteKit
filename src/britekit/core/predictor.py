@@ -90,6 +90,8 @@ class Predictor(ScoreLabeler):
     Given a recording and a model or ensemble of models, provide methods to return scores in several formats.
     """
 
+    _coreml_models: Optional[list] = None
+
     def __init__(
         self,
         model_path: str,
@@ -131,7 +133,11 @@ class Predictor(ScoreLabeler):
         self.unnormalized_specs: Optional[np.ndarray] = None
 
         self.device = device or util.get_device()
-        if self.device == "cpu" and importlib.util.find_spec("openvino") is not None:
+        if (
+            not self.cfg.infer.coreml
+            and self.device == "cpu"
+            and importlib.util.find_spec("openvino") is not None
+        ):
             import openvino as ov
 
             self.ov = ov
@@ -159,6 +165,15 @@ class Predictor(ScoreLabeler):
                 raise Exception(
                     "No ckpt file found (needed to provide metadata for onnx files)."
                 )
+
+        if self.cfg.infer.coreml:
+            from britekit.models.coreml import CoreMLModel
+
+            self._coreml_models = [
+                CoreMLModel(path, model, self.cfg)
+                for path, model in zip(self.model_paths, self.models, strict=True)
+            ]
+            logging.info("Using Core ML for %d model(s)", len(self.models))
 
         # Create dicts so we can get name given code, alt_name or alt_code
         assert self.class_names is not None
@@ -278,7 +293,11 @@ class Predictor(ScoreLabeler):
                             specs, i, audio_power
                         )
                     model_specs = prepared[key]
-                if self.ov:
+                if self._coreml_models is not None:
+                    segment_scores, frame_scores = self._coreml_models[i].predict(
+                        model_specs
+                    )
+                elif self.ov:
                     segment_scores, frame_scores = self._get_openvino_scores_single(
                         model, model_specs
                     )
@@ -591,6 +610,10 @@ class Predictor(ScoreLabeler):
                     block, model_index, self.cfg.infer.audio_power
                 ),
             )
+        elif self._coreml_models is not None:
+            segment_scores, frame_scores = self._coreml_models[model_index].predict(
+                specs
+            )
         elif self.ov:
             segment_scores, frame_scores = self._get_openvino_scores_single(
                 model, specs
@@ -808,6 +831,7 @@ class Predictor(ScoreLabeler):
         if os.path.isfile(model_path):
             if model_path.endswith(".ckpt"):
                 self.models.append(self._load_model(model_path).to(self.device))
+                self.model_paths.append(model_path)
             else:
                 # Cannot specify an onnx file directly, since need a ckpt
                 # file to get class names and codes, so need a directory for onnx
@@ -825,6 +849,7 @@ class Predictor(ScoreLabeler):
                         self.model_paths.append(full_path)
                 elif full_path.endswith(".ckpt"):
                     self.models.append(self._load_model(full_path).to(self.device))
+                    self.model_paths.append(full_path)
 
                 if (
                     self.cfg.infer.max_models is not None

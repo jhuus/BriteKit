@@ -177,6 +177,24 @@ Args:
 - output_path (str, optional): Path for the output averaged checkpoint.
     Defaults to "average.ckpt" in the input directory.
 
+### ckpt_coreml
+**Function**
+```python
+ckpt_coreml(input_path: str, cfg_path: Optional[str] = None, batch_size: Optional[int] = None, precision: str = 'fp16', duration: Optional[float] = None)
+```
+Export a checkpoint or directory of checkpoints as Core ML packages.
+
+Writes companion .mlpackage directories alongside the original checkpoints.
+The batch limit defaults to infer.coreml_block_size. Duration defaults to
+the checkpoint setting and must match the inference window.
+
+Args:
+- input_path (str): Checkpoint file or directory.
+- cfg_path (str, optional): YAML configuration file.
+- batch_size (int, optional): Maximum clips per Core ML call.
+- precision (str): Internal compute precision, fp16 or fp32.
+- duration (float, optional): Override the inference window in seconds.
+
 ### ckpt_freeze
 **Function**  
 ```python

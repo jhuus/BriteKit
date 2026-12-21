@@ -61,6 +61,9 @@ dependencies = [
   "faiss-cpu>=1.12; python_version >= '3.14'",
 ]
 
+[project.optional-dependencies]
+coreml = ["coremltools>=9,<10"]
+
 [project.scripts]
 britekit = "britekit.cli:cli"
 

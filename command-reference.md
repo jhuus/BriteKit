@@ -10,6 +10,7 @@
 | [britekit audioset](#britekit-audioset) | Download recordings from Google Audioset. |
 | [britekit calibrate](#britekit-calibrate) | Calibrate an ensemble based on per-segment test results. |
 | [britekit ckpt-avg](#britekit-ckpt-avg) | Average the weights of several checkpoints. |
+| [britekit ckpt-coreml](#britekit-ckpt-coreml) | Export a checkpoint or directory of checkpoints as Core ML packages. |
 | [britekit ckpt-freeze](#britekit-ckpt-freeze) | Freeze the backbone weights of a checkpoint. |
 | [britekit ckpt-onnx](#britekit-ckpt-onnx) | Convert a checkpoint to onnx format for use with openvino. |
 | [britekit compile-location-catalog](#britekit-compile-location-catalog) | Compile a lightweight administrative-area catalog. |
@@ -255,6 +256,24 @@ Options:
   -o, --output FILE      Optional path to output checkpoint. Default is
                          average.ckpt in the input directory
   --help                 Show this message and exit.
+```
+### britekit ckpt-coreml
+```
+Usage: britekit ckpt-coreml [OPTIONS]
+
+  Export a checkpoint or directory of checkpoints as Core ML packages.
+
+  Writes companion .mlpackage directories alongside the original checkpoints.
+  The batch limit defaults to infer.coreml_block_size. Duration defaults to the
+  checkpoint setting and must match the inference window.
+
+Options:
+  -i, --input PATH            Checkpoint file or directory.  [required]
+  -c, --cfg FILE              YAML configuration.
+  --batch-size INTEGER RANGE  Maximum clips per batch.  [x>=1]
+  --precision [fp16|fp32]     [default: fp16]
+  --duration FLOAT RANGE      Inference window in seconds.  [x>0]
+  --help                      Show this message and exit.
 ```
 ### britekit ckpt-freeze
 ```

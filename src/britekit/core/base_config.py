@@ -245,6 +245,12 @@ class InferenceConfig:
     block_size: int = 200
     # Block size when OpenVINO is used (do not change after creating onnx files)
     openvino_block_size: int = 100
+    # Opt in to Core ML scoring on Apple Silicon with companion packages.
+    coreml: bool = False
+    # Core ML compute units (all or cpu_and_gpu).
+    coreml_compute_units: str = "all"
+    # Maximum clips per prediction, bounded by the exported package.
+    coreml_block_size: int = 16
 
     # If specified, analyze command calls get_overlapping_scores instead of
     # get_recording_scores and passes this array.

@@ -20,7 +20,12 @@ from .commands._analyze_db import _analyze_db_cmd
 from .commands._audioset import _audioset_cmd
 from .commands._calibrate import _calibrate_cmd
 from .commands._compile_location_catalog import _compile_location_catalog_cmd
-from .commands._ckpt_ops import _ckpt_avg_cmd, _ckpt_freeze_cmd, _ckpt_onnx_cmd
+from .commands._ckpt_ops import (
+    _ckpt_coreml_cmd,
+    _ckpt_avg_cmd,
+    _ckpt_freeze_cmd,
+    _ckpt_onnx_cmd,
+)
 from .commands._db_add import (
     _add_cat_cmd,
     _add_class_cmd,
@@ -108,6 +113,7 @@ cli.add_command(_calibrate_cmd)
 cli.add_command(_compile_location_catalog_cmd)
 cli.add_command(_ckpt_avg_cmd)
 cli.add_command(_ckpt_freeze_cmd)
+cli.add_command(_ckpt_coreml_cmd)
 cli.add_command(_ckpt_onnx_cmd)
 
 cli.add_command(_copy_class_cmd)

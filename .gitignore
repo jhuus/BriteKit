@@ -96,6 +96,7 @@ logs/
 yaml/
 *.ckpt
 *.onnx
+*.mlpackage/
 *.jpeg
 .*/
 .Rhistory

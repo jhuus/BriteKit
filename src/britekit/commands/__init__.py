@@ -5,7 +5,7 @@ from ._analyze_db import analyze_db
 from ._audioset import audioset
 from ._calibrate import calibrate
 from ._compile_location_catalog import compile_location_catalog
-from ._ckpt_ops import ckpt_avg, ckpt_freeze, ckpt_onnx
+from ._ckpt_ops import ckpt_avg, ckpt_coreml, ckpt_freeze, ckpt_onnx
 from ._db_add import add_cat, add_class, add_src, add_stype
 from ._db_delete import (
     del_cat,
@@ -52,6 +52,7 @@ __all__ = [
     "compile_location_catalog",
     "ckpt_avg",
     "ckpt_freeze",
+    "ckpt_coreml",
     "ckpt_onnx",
     "copy_class",
     "copy_samples",

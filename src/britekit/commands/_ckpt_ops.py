@@ -204,3 +204,87 @@ def _ckpt_onnx_cmd(
 ):
     util.set_logging()
     ckpt_onnx(cfg_path, input_path)
+
+
+def ckpt_coreml(
+    input_path: str,
+    cfg_path: Optional[str] = None,
+    batch_size: Optional[int] = None,
+    precision: str = "fp16",
+    duration: Optional[float] = None,
+):
+    """Export a checkpoint or directory of checkpoints as Core ML packages.
+
+    Writes companion .mlpackage directories alongside the original checkpoints.
+    The batch limit defaults to infer.coreml_block_size. Duration defaults to
+    the checkpoint setting and must match the inference window.
+
+    Args:
+    - input_path (str): Checkpoint file or directory.
+    - cfg_path (str, optional): YAML configuration file.
+    - batch_size (int, optional): Maximum clips per Core ML call.
+    - precision (str): Internal compute precision, fp16 or fp32.
+    - duration (float, optional): Override the inference window in seconds.
+    """
+    from copy import deepcopy
+    from pathlib import Path
+    from britekit.core.exceptions import InputError
+    from britekit.models.coreml import export_package
+
+    cfg = get_config(cfg_path)
+    if cfg_path and duration is None:
+        from omegaconf import OmegaConf
+
+        if (
+            OmegaConf.select(OmegaConf.load(cfg_path), "audio.spec_duration")
+            is not None
+        ):
+            duration = cfg.audio.spec_duration
+    if batch_size is None:
+        batch_size = cfg.infer.coreml_block_size
+    if batch_size < 1 or precision not in ("fp16", "fp32"):
+        raise InputError("Expected a positive batch size and fp16 or fp32 precision")
+    if duration is not None and duration <= 0:
+        raise InputError("Duration must be positive")
+    source = Path(input_path)
+    paths = sorted(source.glob("*.ckpt")) if source.is_dir() else [source]
+    if not paths or any(not p.is_file() or p.suffix != ".ckpt" for p in paths):
+        raise InputError(f"No valid checkpoints found at {source}")
+    for path in paths:
+        logging.info("Exporting %s to Core ML", path)
+        export_package(path, deepcopy(cfg), batch_size, precision, duration)
+
+
+@click.command(name="ckpt-coreml", help=util.cli_help_from_doc(ckpt_coreml.__doc__))
+@click.option(
+    "-i",
+    "--input",
+    "input_path",
+    required=True,
+    type=click.Path(exists=True),
+    help="Checkpoint file or directory.",
+)
+@click.option(
+    "-c",
+    "--cfg",
+    "cfg_path",
+    type=click.Path(exists=True, dir_okay=False),
+    help="YAML configuration.",
+)
+@click.option(
+    "--batch-size", type=click.IntRange(min=1), help="Maximum clips per batch."
+)
+@click.option(
+    "--precision",
+    type=click.Choice(["fp16", "fp32"]),
+    default="fp16",
+    show_default=True,
+)
+@click.option(
+    "--duration",
+    type=click.FloatRange(min=0, min_open=True),
+    help="Inference window in seconds.",
+)
+def _ckpt_coreml_cmd(**kwargs):
+    util.set_logging()
+    ckpt_coreml(**kwargs)

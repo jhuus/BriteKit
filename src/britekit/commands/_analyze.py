@@ -94,8 +94,8 @@ def analyze(
         if ckpt_path is not None:
             cfg.misc.ckpt_folder = ckpt_path
 
-        device = util.get_device()
-        logging.info(f"Using {device.upper()} for inference")
+        backend = "Core ML" if cfg.infer.coreml else util.get_device().upper()
+        logging.info("Using %s for inference", backend)
 
         start_time = time.time()
         analyzer = Analyzer(audio_overrides=audio_overrides)
