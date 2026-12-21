@@ -9,6 +9,7 @@ from torch import nn
 from britekit.core.config_loader import get_config
 from britekit.models.base_model import BaseModel
 from britekit.models.head_factory import make_head
+from britekit.models.model_inspector import probe_backbone
 
 
 class TimmModel(BaseModel):
@@ -78,8 +79,7 @@ class TimmModel(BaseModel):
             # backbone.num_features can be unreliable with global_pool="";
             # use a dummy forward pass to get the actual output channel count
             dummy = torch.zeros(1, 1, cfg.audio.spec_height, cfg.audio.spec_width)
-            with torch.no_grad():
-                in_channels = self.backbone(dummy).shape[1]
+            in_channels = probe_backbone(self.backbone, dummy).shape[1]
             self.head = make_head(
                 head_type,
                 in_channels,

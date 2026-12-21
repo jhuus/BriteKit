@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Optional, cast
 import yaml
 
 from britekit.core.config_loader import get_config
-from britekit.models.model_inspector import ModelInspector
+from britekit.models.model_inspector import ModelInspector, probe_backbone
 from britekit.core.util import cfg_to_pure, get_device
 
 if TYPE_CHECKING:
@@ -188,8 +188,10 @@ class Trainer:
                 self.cfg.audio.spec_width,
             )
             x = torch.randn(*input_shape).to(model.device)
-            _ = model.backbone(x)
-            inspector.remove()
+            try:
+                probe_backbone(model.backbone, x)
+            finally:
+                inspector.remove()
 
             out_path = Path(trainer.logger.log_dir) / "backbone-shapes.txt"
             with open(out_path, "w") as out_file:

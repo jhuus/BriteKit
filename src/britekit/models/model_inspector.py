@@ -4,6 +4,17 @@ import torch
 import torch.nn as nn
 
 
+@torch.no_grad()
+def probe_backbone(backbone: nn.Module, x: torch.Tensor):
+    """Inspect a single example without updating BatchNorm statistics."""
+    was_training = backbone.training
+    try:
+        backbone.eval()
+        return backbone(x)
+    finally:
+        backbone.train(was_training)
+
+
 class ModelInspector:
     """
     Hooks into any PyTorch model and prints output shapes for each module.
