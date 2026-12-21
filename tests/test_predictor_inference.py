@@ -138,3 +138,41 @@ def test_get_recording_scores_can_reuse_loaded_audio(tmp_path):
     np.testing.assert_array_equal(segment_scores, specs[:, None, :, :])
     np.testing.assert_array_equal(frame_map, specs[:, None, :, :])
     assert start_times == [0.0]
+
+
+@pytest.mark.parametrize("backend", ["torch", "openvino", "coreml"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_mixed_ensemble_frame_map(backend, reverse):
+    p = Predictor.__new__(Predictor)
+    p.cfg = SimpleNamespace(
+        audio=SimpleNamespace(spec_duration=4.0), train=SimpleNamespace(sed_fps=4)
+    )
+    p.device = "cpu"
+    p.ov = backend == "openvino"
+    mlp = np.array([[0.2], [0.8]], dtype=np.float32)
+    sed = np.array([[0.6], [0.4]], dtype=np.float32)
+    frames = np.arange(32, dtype=np.float32).reshape(2, 1, 16) / 32
+    p.models = [
+        SimpleNamespace(predict=lambda *args: (mlp, None)),
+        SimpleNamespace(predict=lambda *args: (sed, frames)),
+    ]
+    if reverse:
+        p.models.reverse()
+    if p.ov:
+        p._get_openvino_scores_single = lambda model, x: model.predict(x)
+    if backend == "coreml":
+        p._coreml_models = p.models
+
+    # A one-second offset, one second of overlap and a clipped final window.
+    x = np.zeros((2, 1, 2, 2), dtype=np.float32)
+    scores, result = p.get_block_scores(x, [1, 4], 7)
+    expected = np.repeat([0, 0.2, 0.5, 0.8], [4, 12, 4, 8])
+    sed_map = p.to_global_frames(frames, [1, 4], 7)
+    np.testing.assert_allclose(result[:, 0], (expected + sed_map[:, 0]) / 2, atol=1e-7)
+    np.testing.assert_allclose(scores, (mlp + sed) / 2)
+    assert p.get_block_scores(x)[1] is None
+    _, single = p.get_block_scores(x, [1, 4], 7, max_models=1)
+    if reverse:
+        np.testing.assert_array_equal(single, sed_map)
+    else:
+        assert single is None

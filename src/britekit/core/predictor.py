@@ -238,6 +238,9 @@ class Predictor(ScoreLabeler):
         conversion is selected per checkpoint. audio_power, when supplied, is
         applied after selecting each model's representation.
 
+        In mixed ensembles, segment-only models contribute their clip scores
+        to each covered frame. Without any SED output the frame map is None.
+
         Args:
         - specs: Spectrograms.
         - start_times: Start time per spectrogram, in seconds from start of recording.
@@ -251,6 +254,7 @@ class Predictor(ScoreLabeler):
                   Shape is (num_frames, num_classes). None if not using SED models.
         """
         frame_maps = []
+        segment_only = []
         if self.ov and not getattr(self, "converts_linear", False):
             scores, ov_frame_scores = self._get_openvino_scores(specs, max_models)
             if ov_frame_scores is not None and start_times is not None:
@@ -258,7 +262,10 @@ class Predictor(ScoreLabeler):
                 if audio_duration is None:
                     audio_duration = self.audio.seconds()
 
-                for frame_scores in ov_frame_scores:
+                for segments, frame_scores in zip(scores, ov_frame_scores, strict=True):
+                    if frame_scores is None:
+                        segment_only.append(segments)
+                        continue
                     frame_map = self.to_global_frames(
                         frame_scores,
                         start_times,
@@ -312,7 +319,9 @@ class Predictor(ScoreLabeler):
 
                 scores.append(segment_scores)
 
-                if frame_scores is not None and start_times is not None:
+                if frame_scores is None:
+                    segment_only.append(segment_scores)
+                elif start_times is not None:
                     # SED model, so combine all frame scores into one array
                     if audio_duration is None:
                         audio_duration = self.audio.seconds()
@@ -333,6 +342,14 @@ class Predictor(ScoreLabeler):
         if len(frame_maps) == 0:
             avg_frame_map = None
         else:
+            # Only mixed ensembles need projection. Preserve None for a
+            # segment-only ensemble and give every model one vote per frame.
+            for segments in segment_only:
+                frame_maps.append(
+                    self.to_global_frames(
+                        self._segment_frames(segments), start_times, audio_duration
+                    )
+                )
             avg_frame_map = np.mean(frame_maps, axis=0)
 
         return avg_score, avg_frame_map
@@ -622,12 +639,13 @@ class Predictor(ScoreLabeler):
             segment_scores, frame_scores = model.predict(specs, self.device)
 
         if frame_scores is None:
-            # Segment-only models contribute the same score to every clip frame.
-            frames_per_clip = int(self.cfg.train.sed_fps * self.cfg.audio.spec_duration)
-            frame_scores = np.repeat(
-                segment_scores[:, :, np.newaxis], frames_per_clip, axis=2
-            )
+            frame_scores = self._segment_frames(segment_scores)
         return frame_scores
+
+    def _segment_frames(self, segment_scores):
+        """Assign each clip's class scores to every frame in its window."""
+        frames_per_clip = int(self.cfg.train.sed_fps * self.cfg.audio.spec_duration)
+        return np.repeat(segment_scores[:, :, np.newaxis], frames_per_clip, axis=2)
 
     def get_start_times(self, audio_duration, start_seconds, segment_len, overlap=None):
         """
@@ -1011,9 +1029,11 @@ class Predictor(ScoreLabeler):
                 break
             segments, frames = self._get_openvino_scores_single(model, specs)
             scores.append(segments)
-            if frames is not None:
-                frame_scores_list.append(frames)
-        return scores, frame_scores_list or None
+            # Preserve correspondence with scores even for segment-only models.
+            frame_scores_list.append(frames)
+        if all(frames is None for frames in frame_scores_list):
+            return scores, None
+        return scores, frame_scores_list
 
     def _get_openvino_scores_single(self, model, specs):
         """Run full blocks and a short final batch, padding only fixed models."""
