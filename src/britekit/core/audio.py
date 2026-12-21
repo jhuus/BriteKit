@@ -191,6 +191,7 @@ class Audio:
             self.device = device
 
         self.linear_transform_cache: dict[tuple, Any] = {}
+        self.use_sparse_mel = False
         self.mel_transform_cache: dict[tuple, Any] = {}
         self.log2_filterbank_cache: dict[tuple, Any] = {}
 
@@ -315,6 +316,7 @@ class Audio:
             self.log2_filterbank = self._make_log2_filterbank()
             self.log2_filterbank_cache[key] = self.log2_filterbank
 
+        self._mel_matrix: Any = None
         # previous transforms are needed in choose_channel, but mel may not be needed
         if self.cfg.audio.freq_scale == "mel":
             if key in self.mel_transform_cache:
@@ -846,6 +848,28 @@ class Audio:
         """Compute spectrogram for a single chunk of audio, returning numpy array."""
         return self._compute_spectrogram_batch(signal.reshape(1, -1), freq_scale)[0]
 
+    def _cpu_mel(self, tensor):
+        """Project the original STFT in blocks without splitting windows."""
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        if self._mel_matrix is None:
+            self._mel_matrix = csr_matrix(self.mel_transform.mel_scale.fb.numpy().T)
+        linear = self.mel_transform.spectrogram(tensor).numpy()
+        matrix = self._mel_matrix
+        frames = linear.shape[-1]
+        # Keep the contiguous copy of each strided STFT slice near 1 MiB.
+        width = max(1, (1024 * 1024) // (linear.itemsize * matrix.shape[1]))
+        if len(linear) == 1 and frames <= width:
+            return (matrix @ linear[0])[None, ...]
+        result = np.empty((len(linear), matrix.shape[0], frames), dtype=linear.dtype)
+        for source, target in zip(linear, result):
+            for start in range(0, frames, width):
+                target[:, start : start + width] = (
+                    matrix @ source[:, start : start + width]
+                )
+        return result
+
     def _compute_spectrogram_batch(self, signals, freq_scale):
         """Compute spectrograms for equal-length waveforms in one transform."""
         import torch
@@ -861,6 +885,8 @@ class Audio:
             )
 
         elif freq_scale == "mel":
+            if self.use_sparse_mel and tensor.device.type == "cpu":
+                return self._cpu_mel(tensor)
             spec = self.mel_transform(tensor)  # [1, n_mels, T]
 
         elif freq_scale == "linear":

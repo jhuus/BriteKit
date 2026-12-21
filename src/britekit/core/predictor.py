@@ -27,6 +27,64 @@ from britekit.core import util
 _OVERLAPPING_INPUT_CACHE_BYTES = 64 * 1024**2
 
 
+def _apply_audio_power(specs, power):
+    """Keep the normalized input intact for get_specs()."""
+    if power is None or power == 1:
+        return specs
+    import torch
+
+    if isinstance(specs, np.ndarray):
+        return torch.from_numpy(specs).pow(power).numpy()
+    return specs.pow(power)
+
+
+def _compile_openvino(core, path):
+    """Allow short batches on legacy fixed-batch exports when possible."""
+    model = core.read_model(model=path)
+    shape = model.input().partial_shape
+    if shape[0].is_dynamic or shape[0].get_length() == 1:
+        return core.compile_model(model=model, device_name="CPU")
+
+    try:
+        from openvino import opset13
+
+        # Some attention layers export the original batch as a literal.
+        # ONNX Reshape with special_zero copies the corresponding input axis.
+        for op in model.get_ordered_ops():
+            if (
+                op.get_type_name() != "Reshape"
+                or not op.get_attributes()["special_zero"]
+            ):
+                continue
+            pattern = op.input_value(1).get_node()
+            if pattern.get_type_name() != "Constant":
+                continue
+            dims = pattern.get_data().copy()
+            source = op.get_input_partial_shape(0)
+            if (
+                dims.size
+                and dims[0] == shape[0].get_length()
+                and len(source)
+                and source[0] == shape[0]
+            ):
+                dims[0] = 0
+                op.input(1).replace_source_output(opset13.constant(dims).output(0))
+
+        shape[0] = -1
+        model.reshape({0: shape})
+        compiled = core.compile_model(model=model, device_name="CPU")
+        # Some static reshapes fail only at execution time.
+        probe = np.zeros(
+            (1, *model.input().partial_shape.get_min_shape()[1:]), dtype=np.float32
+        )
+        if any(output.shape[0] != 1 for output in compiled(probe).values()):
+            raise ValueError("Output batch dimension did not follow the input")
+        return compiled
+    except Exception:
+        logging.debug("Using fixed OpenVINO batch for %s", path, exc_info=True)
+        return core.compile_model(model=core.read_model(model=path), device_name="CPU")
+
+
 class Predictor(ScoreLabeler):
     """
     Given a recording and a model or ensemble of models, provide methods to return scores in several formats.
@@ -61,6 +119,7 @@ class Predictor(ScoreLabeler):
         self.audio_overrides = dict(audio_overrides or {})
 
         self.audio = Audio(cfg=self.cfg)
+        self.audio.use_sparse_mel = True
         self.class_names: Optional[List[str]] = None
         self.class_codes: Optional[List[str]] = None
         self.class_alt_names: Optional[List[str]] = None
@@ -317,7 +376,7 @@ class Predictor(ScoreLabeler):
             return None, None, []
 
         if not getattr(self, "converts_linear", False):
-            specs = specs**self.cfg.infer.audio_power
+            specs = _apply_audio_power(specs, self.cfg.infer.audio_power)
         specs = np.expand_dims(specs, axis=1)  # (N,H,W) -> (N,1,H,W)
         logging.debug("Predictor::get_recording_scores start call to get_block_scores")
         if getattr(self, "converts_linear", False):
@@ -405,7 +464,7 @@ class Predictor(ScoreLabeler):
 
         def model_input(normalized: np.ndarray) -> np.ndarray:
             if not device_conversion:
-                normalized = normalized**self.cfg.infer.audio_power
+                normalized = _apply_audio_power(normalized, self.cfg.infer.audio_power)
             return np.expand_dims(normalized, axis=1)  # (N,H,W) -> (N,1,H,W)
 
         prepared: dict[
@@ -812,8 +871,7 @@ class Predictor(ScoreLabeler):
         elif model_path.endswith(".onnx"):
             try:
                 core = self.ov.Core()
-                model_onnx = core.read_model(model=model_path)
-                model = core.compile_model(model=model_onnx, device_name="CPU")
+                model = _compile_openvino(core, model_path)
             except Exception as e:
                 raise InferenceError(
                     f"Failed to load ONNX model from {model_path}: {str(e)}"
@@ -918,77 +976,30 @@ class Predictor(ScoreLabeler):
                 settings["top_db"],
                 db_power=settings.get("db_power", 1.0),
             )
-        return specs if audio_power is None or audio_power == 1 else specs**audio_power
+        return _apply_audio_power(specs, audio_power)
 
     def _get_openvino_scores(self, specs, max_models=None):
-        import numpy as np
-        import torch
-
         scores = []
         frame_scores_list = []
-        block_size = self.cfg.infer.openvino_block_size
-        num_blocks = (specs.shape[0] + block_size - 1) // block_size
-
-        # Platt scaling parameters
-        w = self.cfg.infer.scaling_coefficient
-        b = self.cfg.infer.scaling_intercept
-
         for i, model in enumerate(self.models):
             if max_models is not None and i == max_models:
                 break
-
-            try:
-                output_layer = model.output(0)
-                # Check if model has a second output for frame-level scores (SED)
-                has_frame_output = len(model.outputs) > 1
-                if has_frame_output:
-                    frame_output_layer = model.output(1)
-            except Exception as e:
-                raise InferenceError(f"Failed to get model output layer: {str(e)}")
-            model_scores = []
-            model_frame_scores = []
-
-            for i in range(num_blocks):
-                # slice the input into blocks of size block_size
-                start_idx = i * block_size
-                end_idx = min((i + 1) * block_size, specs.shape[0])
-                block = specs[start_idx:end_idx]
-
-                # pad the block with zeros if it's smaller than block_size
-                if block.shape[0] < block_size:
-                    pad_shape = (block_size - block.shape[0], *block.shape[1:])
-                    padding = np.zeros(pad_shape, dtype=block.dtype)
-                    block = np.concatenate((block, padding), axis=0)
-
-                # run inference on the block
-                infer_result = model(block)
-                result = infer_result[output_layer]
-                result = torch.sigmoid(torch.tensor(result) * w + b).cpu().numpy()
-
-                # trim the padded scores to match the original block size
-                model_scores.append(result[: end_idx - start_idx])
-
-                # get frame-level scores if available
-                if has_frame_output:
-                    frame_result = infer_result[frame_output_layer]
-                    frame_result = (
-                        torch.sigmoid(torch.tensor(frame_result) * w + b).cpu().numpy()
-                    )
-                    model_frame_scores.append(frame_result[: end_idx - start_idx])
-
-            # combine scores for the model
-            scores.append(np.concatenate(model_scores, axis=0))
-            if has_frame_output:
-                frame_scores_list.append(np.concatenate(model_frame_scores, axis=0))
-
-        return scores, frame_scores_list if frame_scores_list else None
+            segments, frames = self._get_openvino_scores_single(model, specs)
+            scores.append(segments)
+            if frames is not None:
+                frame_scores_list.append(frames)
+        return scores, frame_scores_list or None
 
     def _get_openvino_scores_single(self, model, specs):
-        """Run OpenVINO inference on a single model. Used by get_overlapping_scores."""
-        import numpy as np
+        """Run full blocks and a short final batch, padding only fixed models."""
         import torch
 
-        block_size = self.cfg.infer.openvino_block_size
+        batch = model.input().partial_shape[0]
+        block_size = (
+            batch.get_length()
+            if batch.is_static
+            else self.cfg.infer.openvino_block_size
+        )
         num_blocks = (specs.shape[0] + block_size - 1) // block_size
 
         # Platt scaling parameters
@@ -1011,7 +1022,7 @@ class Predictor(ScoreLabeler):
             end_idx = min((i + 1) * block_size, specs.shape[0])
             block = specs[start_idx:end_idx]
 
-            if block.shape[0] < block_size:
+            if batch.is_static and block.shape[0] < block_size:
                 pad_shape = (block_size - block.shape[0], *block.shape[1:])
                 padding = np.zeros(pad_shape, dtype=block.dtype)
                 block = np.concatenate((block, padding), axis=0)
