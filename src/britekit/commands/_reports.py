@@ -423,14 +423,24 @@ def rpt_iou(
     combined intervals). Isolated annotations and isolated labels each score 0.
     The total IoU is the mean of all scores.
 
+    Held-out IoU selects a threshold for each recording using all other recordings.
+    It maximizes mean component IoU over distinct scores from annotated pairs in
+    those recordings, choosing the highest threshold on ties. The report pools
+    all held-out components and lists each cutoff and score in recordings.csv.
+    At least two annotated recordings must have scores. Export scores with -m 0
+    to include the full range. Only threshold selection is cross-validated.
+
+    Maximum IoU, its optimal threshold (lowest on ties), and IoU AUC use the
+    configured threshold grid. The grid does not limit held-out selection.
+
     Args:
     - cfg_path (str, optional): Path to YAML file defining config overrides.
     - annotations_path (str): Required path to CSV file containing ground truth annotations.
     - label_dir (str): Required directory containing inference output (CSV or Audacity labels).
     - output_path (str): Required directory where reports will be saved.
-    - start (float): Lowest threshold to evaluate (default 0.0).
-    - end (float): Highest threshold to evaluate (default 1.0).
-    - incr (float): Threshold increment (default 0.01).
+    - start (float): Lowest threshold on the reporting grid (default 0.0).
+    - end (float): Highest threshold on the reporting grid (default 1.0).
+    - incr (float): Reporting grid increment (default 0.01).
     - t1 (float): First fixed threshold to report in summary and recordings.csv (default 0.6).
     - t2 (float): Second fixed threshold to report in summary and recordings.csv (default 0.8).
     """
@@ -499,21 +509,21 @@ def rpt_iou(
     type=float,
     default=0.0,
     show_default=True,
-    help="Lowest threshold to evaluate.",
+    help="Lowest threshold on the reporting grid.",
 )
 @click.option(
     "--end",
     type=float,
     default=1.0,
     show_default=True,
-    help="Highest threshold to evaluate.",
+    help="Highest threshold on the reporting grid.",
 )
 @click.option(
     "--incr",
     type=float,
     default=0.01,
     show_default=True,
-    help="Threshold increment.",
+    help="Reporting grid increment.",
 )
 @click.option(
     "--t1",

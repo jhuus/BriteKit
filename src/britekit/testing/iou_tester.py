@@ -317,6 +317,69 @@ class IoUTester:
         """Mean IoU per recording across all annotated classes at the given threshold."""
         return self._compute_iou_details(annotations, labels, threshold)[1]
 
+    def _recording_curve(self, classes, labels):
+        """Component sums and counts at each score in one annotated recording."""
+        scores = np.array(
+            sorted({s for code in classes for _, _, s in labels.get(code, [])})
+        )
+        # The last row represents thresholds above every score in this recording.
+        totals = np.zeros((len(scores) + 1, 2))
+        for code, annotations in classes.items():
+            frames = labels.get(code, [])
+            local = np.array(sorted({s for _, _, s in frames}))
+            curve = np.zeros((len(local) + 1, 2))
+            curve[-1, 1] = len(annotations)
+            for i, threshold in enumerate(local):
+                active = self._merge_adjacent_labels(
+                    [row for row in frames if row[2] >= threshold]
+                )
+                values = self._iou_scores_for_pair(annotations, active)
+                curve[i] = sum(values), len(values)
+            # For >= comparisons the next higher score gives the same
+            # detections as a threshold between consecutive scores.
+            totals[:-1] += curve[np.searchsorted(local, scores)]
+            totals[-1] += curve[-1]
+        return scores, totals
+
+    def _held_out_iou(self, annotations, labels):
+        """Select a cutoff on all other recordings and pool held-out components.
+
+        Return no estimate if any fold has no observed training scores.
+        """
+        if len(annotations) < 2:
+            return None, {}
+        curves = {
+            rec: self._recording_curve(classes, labels.get(rec, {}))
+            for rec, classes in annotations.items()
+        }
+        if sum(len(scores) > 0 for scores, _ in curves.values()) < 2:
+            return None, {}
+
+        thresholds = np.unique(
+            np.concatenate([scores for scores, _ in curves.values()])
+        )
+        total = np.zeros((len(thresholds), 2))
+        support = np.zeros(len(thresholds), dtype=int)
+        for scores, curve in curves.values():
+            total += curve[np.searchsorted(scores, thresholds)]
+            support[np.searchsorted(thresholds, scores)] += 1
+
+        pooled = np.zeros(2)
+        folds = {}
+        for rec, (scores, curve) in curves.items():
+            record = curve[np.searchsorted(scores, thresholds)]
+            train = total - record
+            iou = train[:, 0] / train[:, 1]
+            # A score unique to this recording cannot supply a training cutoff.
+            indices = np.searchsorted(thresholds, scores)
+            iou[indices[support[indices] == 1]] = -np.inf
+            # Prefer the highest threshold on ties, allowing for roundoff.
+            best = np.flatnonzero(iou >= iou.max() - 1e-12)[-1]
+            value, count = record[best]
+            folds[rec] = (thresholds[best], value / count)
+            pooled += record[best]
+        return pooled[0] / pooled[1], folds
+
     def _average_tp_score(self, annotations, labels):
         """Average score of raw label intervals that overlap at least one annotation."""
         tp_scores = []
@@ -341,6 +404,8 @@ class IoUTester:
 
         logging.info("Loading labels")
         labels = self._load_labels(annotations)
+
+        held_out, folds = self._held_out_iou(annotations, labels)
 
         # Build thresholds without floating-point drift
         n = round((self.end - self.start) / self.incr) + 1
@@ -391,17 +456,31 @@ class IoUTester:
                 f"iou_{self.t2:.2f}": [per_t2[r] for r in sorted(per_peak.keys())],
             }
         )
+        # Preserve full precision for cutoffs that fall between grid points.
+        recordings_df["held_out_threshold"] = [
+            str(folds[r][0]) if r in folds else "" for r in recordings_df["recording"]
+        ]
+        recordings_df["iou_held_out"] = [
+            folds[r][1] if r in folds else np.nan for r in recordings_df["recording"]
+        ]
         recordings_df.to_csv(
             os.path.join(self.output_dir, "recordings.csv"),
             index=False,
             float_format="%.4f",
         )
 
+        held_out_text = (
+            f"{held_out:.4f}"
+            if held_out is not None
+            else "N/A (need scores for at least two annotated recordings)"
+        )
         summary_lines = [
+            f"Held-out IoU = {held_out_text}",
+            f"Maximum IoU = {max_iou:.4f}",
+            f"Optimal threshold = {max_threshold:.4f}",
+            f"IoU AUC = {auc:.4f}",
             f"IoU at t1 ({self.t1:.4f}) = {iou_t1:.4f}",
             f"IoU at t2 ({self.t2:.4f}) = {iou_t2:.4f}",
-            f"Maximum IoU = {max_iou:.4f} at threshold = {max_threshold:.4f}",
-            f"IoU AUC = {auc:.4f}",
             f"Average TP score = {avg_tp_score:.4f}",
         ]
         for line in summary_lines:

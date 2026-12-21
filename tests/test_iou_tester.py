@@ -112,3 +112,97 @@ def test_load_labels_only_keeps_annotated_recording_class_pairs(tmp_path):
     labels = tester._load_labels(annotations)
 
     assert labels == {"recording-1": {"A": [(0.0, 1.0, 0.9)]}}
+
+
+def test_held_out_uses_training_scores_only_and_pools_components():
+    tester = IoUTester.__new__(IoUTester)
+    annotations = {
+        "one": {"A": [(0, 1)]},
+        "two": {"A": [(0, 1)], "B": [(1, 2)]},
+        "missing": {"A": [(0, 1)]},
+    }
+    labels = {
+        "one": {"A": [(0, 1, 0.814), (2, 3, 0.812)]},
+        "two": {"A": [(0, 1, 0.813)], "unannotated": [(0, 1, 0.999)]},
+    }
+    # For "one", the sole eligible training score is 0.813. For "two", the optimal
+    # threshold from "one" excludes the only prediction in "two".
+    score, folds = tester._held_out_iou(annotations, labels)
+    assert folds == {"one": (0.813, 1.0), "two": (0.814, 0.0), "missing": (0.813, 0.0)}
+    assert score == pytest.approx(1 / 4)
+
+
+def test_held_out_excludes_unique_scores_even_when_all_training_scores_tie():
+    tester = IoUTester.__new__(IoUTester)
+    annotations = {r: {"A": [(0, 1)]} for r in ("one", "two")}
+    labels = {
+        "one": {"A": [(0, 1, 0.9), (2, 3, 0.7)]},
+        "two": {"A": [(2, 3, 0.5)]},
+    }
+    # Every threshold scores zero on "two". Allowing "one" to supply
+    # candidates would select 0.9 and hide its false positive.
+    _, folds = tester._held_out_iou(annotations, labels)
+    assert folds["one"] == (0.5, 0.5)
+
+
+def test_held_out_matches_exhaustive_search_and_preserves_score_order():
+    tester = IoUTester.__new__(IoUTester)
+    rng = random.Random(42)
+    annotations = {r: {"A": [(0, 2), (3, 4)], "B": [(1, 3)]} for r in range(6)}
+    labels = {
+        r: {
+            c: [(i, i + 1, rng.choice([0, 0.124, 0.125, 0.8, 1])) for i in range(6)]
+            for c in classes
+        }
+        for r, classes in annotations.items()
+    }
+    score, folds = tester._held_out_iou(annotations, labels)
+    for rec in annotations:
+        train = {r: classes for r, classes in annotations.items() if r != rec}
+        candidates = {s for r in train for c in train[r] for _, _, s in labels[r][c]}
+        best = max(
+            candidates,
+            key=lambda t: (round(tester._compute_iou(train, labels, t), 12), t),
+        )
+        expected = tester._compute_iou({rec: annotations[rec]}, labels, best)
+        assert folds[rec] == pytest.approx((best, expected))
+
+    mapped = {
+        r: {c: [(a, b, s**3) for a, b, s in rows] for c, rows in classes.items()}
+        for r, classes in labels.items()
+    }
+    assert tester._held_out_iou(annotations, mapped)[0] == pytest.approx(score)
+
+
+def test_held_out_requires_scores_from_two_recordings():
+    tester = IoUTester.__new__(IoUTester)
+    annotations = {"one": {"A": [(0, 1)]}}
+    labels = {"one": {"A": [(0, 1, 0.5)]}}
+    assert tester._held_out_iou(annotations, labels) == (None, {})
+    annotations["two"] = {"B": [(0, 1)]}
+    assert tester._held_out_iou(annotations, labels) == (None, {})
+
+
+def test_report_held_out_independent_of_grid_and_highest_tie(tmp_path):
+    import csv
+
+    annotations = tmp_path / "annotations.csv"
+    annotations.write_text(
+        "recording,class,start_time,end_time\none,A,0,1\ntwo,A,0,1\n"
+    )
+    labels = tmp_path / "labels"
+    labels.mkdir()
+    for rec in ("one", "two"):
+        (labels / f"{rec}_scores.txt").write_text("0\t1\tA;0.81425\n0\t1\tA;0.813\n")
+    out = tmp_path / "report"
+    IoUTester(str(annotations), str(labels), str(out), incr=0.5).run()
+    assert (out / "summary.txt").read_text().splitlines()[:4] == [
+        "Held-out IoU = 1.0000",
+        "Maximum IoU = 1.0000",
+        "Optimal threshold = 0.0000",
+        "IoU AUC = 0.7500",
+    ]
+    with (out / "recordings.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert [row["held_out_threshold"] for row in rows] == ["0.81425", "0.81425"]
+    assert [row["iou_held_out"] for row in rows] == ["1.0000", "1.0000"]
