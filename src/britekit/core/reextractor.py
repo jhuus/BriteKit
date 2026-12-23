@@ -144,7 +144,7 @@ class Reextractor:
             self._extract(db, recordings, specgroup_id, cfg.audio.spec_bits, quiet)
 
     def _extract(self, db, recordings, specgroup_id, bits, quiet):
-        from tqdm.auto import tqdm
+        from britekit.core.recording_progress import recording_progress
 
         from britekit.core.audio import Audio
 
@@ -166,16 +166,7 @@ class Reextractor:
         # A single caller owns SQLite. Keep one recording ahead on the loader
         # and one batch ahead on the compressor while computing spectrograms.
         with (
-            tqdm(
-                total=len(recordings),
-                desc="Re-extracting",
-                unit="recording",
-                disable=quiet,
-                dynamic_ncols=True,
-                # Estimate remaining time from the whole run so individual
-                # recordings with different durations do not dominate the ETA.
-                smoothing=0,
-            ) as progress,
+            recording_progress("Re-extracting", len(recordings), not quiet) as advance,
             ThreadPoolExecutor(max_workers=1) as loader,
             ThreadPoolExecutor(max_workers=1) as compressor,
         ):
@@ -223,9 +214,10 @@ class Reextractor:
                         if previous is not None:
                             write(previous[0].result(), previous[1])
                 audio, spare = spare, audio
-                if index + 1 < len(recordings):
-                    progress.update(1)
+                if advance is not None and index + 1 < len(recordings):
+                    advance()
             if pending is not None:
                 write(pending[0].result(), pending[1])
             db.conn.commit()
-            progress.update(1)
+            if advance is not None:
+                advance()

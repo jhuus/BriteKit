@@ -57,6 +57,7 @@ class Analyzer:
         start_seconds,
         thread_num,
         show=False,
+        advance=None,
     ):
         """
         This runs on its own thread and processes all recordings in the given list.
@@ -75,7 +76,8 @@ class Analyzer:
             audio_overrides=self.audio_overrides,
         )
         for recording_path in recording_paths:
-            logging.info(f"[Thread {thread_num}] Processing {recording_path}")
+            if advance is None:
+                logging.info(f"[Thread {thread_num}] Processing {recording_path}")
 
             if self.cfg.infer.initial_offsets is None:
                 scores, frame_map, offsets = predictor.get_recording_scores(
@@ -103,6 +105,8 @@ class Analyzer:
                 )
                 self.dataframes.append(dataframe)
 
+            if advance is not None:
+                advance()
             if show:
                 break
 
@@ -158,6 +162,7 @@ class Analyzer:
         rtype: str = "audacity",
         start_seconds: float = 0,
         show: bool = False,
+        show_progress: bool = False,
     ):
         """
         Run inference.
@@ -171,6 +176,7 @@ class Analyzer:
         For example, '71' and '1:11' have the same meaning, and cause the first 71 seconds to be ignored. Default = 0.
         """
         import pandas as pd
+        from britekit.core.recording_progress import recording_progress
 
         if os.path.isfile(input_path):
             recording_paths = [input_path]
@@ -184,36 +190,41 @@ class Analyzer:
 
         self.dataframes = []
         num_threads = min(self.cfg.infer.num_threads, len(recording_paths))
-        if num_threads == 1:
-            self._process_recordings(
-                recording_paths,
-                output_path,
-                rtype,
-                start_seconds,
-                1,
-                show,
-            )
-        else:
-            recordings_per_thread = self._split_list(recording_paths, num_threads)
-            threads = []
-            for i in range(num_threads):
-                thread = threading.Thread(
-                    target=self._process_recordings,
-                    args=(
-                        recordings_per_thread[i],
-                        output_path,
-                        rtype,
-                        start_seconds,
-                        i + 1,
-                        show,
-                    ),
+        with recording_progress(
+            "Analyzing", len(recording_paths), show_progress
+        ) as advance:
+            if num_threads == 1:
+                self._process_recordings(
+                    recording_paths,
+                    output_path,
+                    rtype,
+                    start_seconds,
+                    1,
+                    show,
+                    advance,
                 )
-                thread.start()
-                threads.append(thread)
+            else:
+                recordings_per_thread = self._split_list(recording_paths, num_threads)
+                threads = []
+                for i in range(num_threads):
+                    thread = threading.Thread(
+                        target=self._process_recordings,
+                        args=(
+                            recordings_per_thread[i],
+                            output_path,
+                            rtype,
+                            start_seconds,
+                            i + 1,
+                            show,
+                            advance,
+                        ),
+                    )
+                    thread.start()
+                    threads.append(thread)
 
-            for thread in threads:
-                # thread exceptions should be handled in caller
-                thread.join()
+                for thread in threads:
+                    # thread exceptions should be handled in caller
+                    thread.join()
 
         if rtype in {"csv", "both"}:
             file_path = os.path.join(output_path, "scores.csv")

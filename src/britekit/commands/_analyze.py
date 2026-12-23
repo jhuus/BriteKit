@@ -26,6 +26,7 @@ def analyze(
     segment_len: Optional[float] = None,
     top: bool = False,
     ckpt_path: Optional[str] = None,
+    show_progress: bool = False,
 ):
     """
     Run inference on audio recordings to detect and classify sounds.
@@ -46,6 +47,7 @@ def analyze(
     - overlap (float, optional): Spectrogram overlap in seconds for sliding window analysis.
     - segment_len (float, optional): Fixed segment length in seconds. If specified, labels are
         fixed-length; otherwise they are variable-length.
+    - show_progress (bool): Display progress on an interactive terminal.
     - top (bool): If true, show the top scores for the first spectrogram, then stop.
     - ckpt_path (str, optional): Path to checkpoint file or directory, overriding ckpt_folder in config.
     """
@@ -99,7 +101,14 @@ def analyze(
 
         start_time = time.time()
         analyzer = Analyzer(audio_overrides=audio_overrides)
-        analyzer.run(input_path, output_path, rtype, start_seconds, top)
+        analyzer.run(
+            input_path,
+            output_path,
+            rtype,
+            start_seconds,
+            top,
+            show_progress=show_progress,
+        )
         elapsed_time = util.format_elapsed_time(start_time, time.time())
         logging.info(f"Elapsed time = {elapsed_time}")
     except InferenceError as e:
@@ -242,4 +251,5 @@ def _analyze_cmd(
         segment_len,
         top,
         ckpt_path,
+        show_progress=not debug and not top,
     )

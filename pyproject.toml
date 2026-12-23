@@ -35,6 +35,7 @@ dependencies = [
   "pandas>=2.3.3,<2.5; python_version >= '3.14'",
 
   "pyinaturalist>=0.20,<1.0",
+  "rich>=13",
   "soundfile>=0.13,<1.0",
 
   "torch>=2.5,<2.12",
