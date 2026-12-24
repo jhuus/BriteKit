@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # Defer some imports to improve initialization performance.
 import logging
+from copy import copy
 from functools import lru_cache
 from os import PathLike
 from typing import TYPE_CHECKING, Any, Optional
@@ -199,6 +200,7 @@ class Audio:
         self.cached_freq_scale = None
         self.path = None
         self.signal: Any = None
+        self.alternate: Optional[Audio] = None
         self.load_error: Optional[str] = None
         self.set_config(cfg)
         self.sampling_rate = self.cfg.audio.sampling_rate  # in case resampling needed
@@ -339,7 +341,13 @@ class Audio:
                 ).to(self.device)
                 self.mel_transform_cache[key] = self.mel_transform
 
-    def load(self, path, *, decoded_audio: tuple[np.ndarray, int] | None = None):
+    def load(
+        self,
+        path,
+        *,
+        decoded_audio: tuple[np.ndarray, int] | None = None,
+        keep_alternate: bool = False,
+    ):
         """
         Load audio from the given recording file.
 
@@ -351,6 +359,8 @@ class Audio:
         Args:
         - path (str): Path to the audio recording file.
         - decoded_audio: Optional channel-first PCM and sample rate from decode_audio.
+        - keep_alternate: When choosing between two usable, distinct channels,
+          store the other one in self.alternate until the next load.
 
         Returns:
             tuple: (signal, sampling_rate) where:
@@ -364,6 +374,7 @@ class Audio:
         import numpy as np
 
         self.load_error = None
+        self.alternate = None
 
         if not path or not isinstance(path, str):
             self.load_error = f"Invalid path provided: {path}"
@@ -391,7 +402,7 @@ class Audio:
                 )
             if self.cfg.audio.choose_channel:
                 if signal.shape[0] == 2:
-                    signal = self._choose_channel(signal[0], signal[1])
+                    signal = self._stereo_signal(signal, keep_alternate)
                 elif signal.shape[0] == 1:
                     signal = signal[0]
             self.signal = signal
@@ -925,11 +936,46 @@ class Audio:
             # Clip to [0, 1] (like HawkEars)
             specs[i] = specs[i].clip(0, 1)
 
+    def _stereo_signal(self, channels, keep_alternate):
+        """Select once after resampling and optionally retain a distinct, usable side."""
+        import numpy as np
+
+        left, right = channels
+        preferred = self._choose_channel(left, right)
+        if not keep_alternate:
+            return preferred
+
+        other = right if preferred is left else left
+        # Bound the cost of the health checks on long recordings. A constant
+        # channel or one saturated for at least 10% of the sample is unusable.
+        step = max(1, len(left) // 65536)
+        a, b = preferred[::step], other[::step]
+
+        def usable(sample):
+            return (
+                sample.size > 0
+                and np.isfinite(sample).all()
+                and np.ptp(sample) > 1e-7
+                and np.mean(np.abs(sample) >= 0.999) < 0.1
+            )
+
+        if not usable(b):
+            return preferred
+        if not usable(a):
+            return other
+        # Skip gain-scaled and polarity-inverted copies of the same recording.
+        if abs(np.corrcoef(a, b)[0, 1]) < 0.999999:
+            # Share transforms while keeping separate signals and spectrum caches.
+            alternate = copy(self)
+            alternate.signal = np.asarray(other, dtype=np.float32)
+            alternate.cached = alternate.cached_freq_scale = None
+            self.alternate = alternate
+        return preferred
+
     def _choose_channel(self, left_signal, right_signal):
         """
-        Stereo recordings sometimes have one clean channel and one noisy one;
-        so rather than just merge them, use heuristics to pick the cleaner one.
-        Simple heuristic: choose the channel with less total energy (less noise).
+        Prefer the non-silent channel with the smaller sum of normalized
+        spectrogram values in the opening excerpt, a proxy for background noise.
         """
         import numpy as np
 

@@ -66,3 +66,13 @@ def test_overlapping_input_reuse_is_recording_local(
     for result, reference in zip(actual, expected):
         np.testing.assert_array_equal(result, reference)
     assert p.audio.get_spectrograms.call_count == 2 * expected_calls + 8
+
+    # A fourth model with the second model's offsets must still see its own
+    # audio, even when the preferred inputs are already cached on the GPU.
+    monkeypatch.setattr(predictor, "_OVERLAPPING_INPUT_CACHE_BYTES", 64 * 1024**2)
+    p.alternate_channel_model = 3
+    other = SimpleNamespace(get_spectrograms=Mock(side_effect=spectrogram))
+    p.audio.alternate = other
+    p.get_overlapping_scores(str(recordings[0]), [0, 1])
+    other.get_spectrograms.assert_called_once()
+    assert p.models[1].inputs[-1] is not p.models[3].inputs[-1]

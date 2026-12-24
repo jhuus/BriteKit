@@ -176,3 +176,54 @@ def test_mixed_ensemble_frame_map(backend, reverse):
         np.testing.assert_array_equal(single, sed_map)
     else:
         assert single is None
+
+
+def test_stereo_routing_includes_tail_and_preserves_preferred_audio(tmp_path):
+    path = tmp_path / "stereo.wav"
+    path.touch()
+    p = Predictor.__new__(Predictor)
+    p.cfg = SimpleNamespace(
+        audio=SimpleNamespace(spec_duration=3.0),
+        train=SimpleNamespace(sed_fps=4),
+        infer=SimpleNamespace(audio_power=1.0),
+    )
+    p.device = "cpu"
+    p.ov = None
+    p.alternate_channel_model = 3
+    p.converts_linear = True
+    p.model_audio_settings = [{"convert_to_db": True, "top_db": 60}] * 4
+    decoded = (np.ones((2, 13)), 2)
+
+    def spectra(value):
+        def get(starts, **kwargs):
+            assert kwargs == dict(convert_to_db=True, top_db=60, db_power=1.0)
+            x = np.full((len(starts), 2, 2), value, np.float32)
+            return x, x
+
+        return get
+
+    def load(file, *, decoded_audio, keep_alternate):
+        assert decoded_audio is decoded and keep_alternate
+        p.audio.alternate = SimpleNamespace(get_spectrograms=spectra(0.75))
+
+    p.audio = SimpleNamespace(
+        load=load, seconds=lambda: 6.5, get_spectrograms=spectra(0.25)
+    )
+
+    def predict(specs, device):
+        return None, np.broadcast_to(
+            specs[:, 0, 0, 0][:, None, None], (len(specs), 1, 12)
+        )
+
+    p.models = [SimpleNamespace(predict=predict)] * 4
+    scores, coverage = p.get_overlapping_scores(
+        str(path), [0], decoded_audio=decoded, return_coverage=True
+    )
+    np.testing.assert_array_equal(scores, np.full((26, 1), 0.375))
+    assert coverage.all() and p.audio.alternate is None
+    assert (
+        p.audio.get_spectrograms([0], convert_to_db=True, top_db=60, db_power=1.0)[
+            0
+        ].mean()
+        == 0.25
+    )

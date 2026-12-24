@@ -91,6 +91,7 @@ class Predictor(ScoreLabeler):
     """
 
     _coreml_models: Optional[list] = None
+    alternate_channel_model: Optional[int] = None
 
     def __init__(
         self,
@@ -99,6 +100,7 @@ class Predictor(ScoreLabeler):
         cfg: Optional[BaseConfig] = None,
         temperature: float = DEFAULT_TEMPERATURE,
         audio_overrides: Optional[Mapping[str, Any]] = None,
+        alternate_channel_model: Optional[int] = None,
     ):
         """
         Initialize the Predictor with a model or ensemble of models.
@@ -113,12 +115,16 @@ class Predictor(ScoreLabeler):
             of SED frames into fixed-length segments. Defaults to 0.015.
         - audio_overrides (mapping, optional): Explicit audio settings that take precedence
             over checkpoint metadata.
+        - alternate_channel_model: Zero-based model index to score the other
+            stereo channel in get_overlapping_scores when available. All other
+            models use the preferred channel. None keeps single-channel inference.
         """
         from britekit.core.audio import Audio
 
         self.temperature = validate_temperature(temperature)
         self.cfg = deepcopy(cfg if cfg is not None else get_config())
         self.audio_overrides = dict(audio_overrides or {})
+        self.alternate_channel_model = alternate_channel_model
 
         self.audio = Audio(cfg=self.cfg)
         self.audio.use_sparse_mel = True
@@ -462,7 +468,15 @@ class Predictor(ScoreLabeler):
             raise InferenceError(f'Recording "{recording_path}" is not a file')
 
         assert len(initial_start_times) > 0
-        if decoded_audio is None:
+        alternate_index = self.alternate_channel_model
+        alternate = None
+        if alternate_index is not None and 0 <= alternate_index < len(self.models):
+            self.audio.load(
+                recording_path, decoded_audio=decoded_audio, keep_alternate=True
+            )
+            # Keep the preferred audio intact for callers that reuse it afterwards.
+            alternate, self.audio.alternate = self.audio.alternate, None
+        elif decoded_audio is None:
             self.audio.load(recording_path)
         else:
             self.audio.load(recording_path, decoded_audio=decoded_audio)
@@ -533,10 +547,17 @@ class Predictor(ScoreLabeler):
             logging.debug(
                 "Predictor::get_overlapping_scores start_times=%s", start_times
             )
-            # Shared audio preprocessing is fixed for the recording on this path.
-            # Converted-dB ensembles can have different preprocessing per model.
+            audio = (
+                alternate
+                if alternate is not None and i == alternate_index
+                else self.audio
+            )
+            # A repeated offset can only reuse inputs from the same channel.
             reuse_input = (
-                cache_inputs and isinstance(model, BaseModel) and not model.training
+                cache_inputs
+                and audio is self.audio
+                and isinstance(model, BaseModel)
+                and not model.training
             )
             key = tuple(start_times)
             cached_input = prepared.get(key) if reuse_input else None
@@ -544,7 +565,7 @@ class Predictor(ScoreLabeler):
                 self.normalized_specs, self.unnormalized_specs, specs = cached_input
             else:
                 normalized, unnormalized = self._overlapping_spectrograms(
-                    start_times, i, converts_linear, device_conversion
+                    audio, start_times, i, converts_linear, device_conversion
                 )
                 self.normalized_specs = normalized
                 self.unnormalized_specs = unnormalized
@@ -585,7 +606,11 @@ class Predictor(ScoreLabeler):
                 end_aligned_start = len(frame_map) - window_frames
                 if 0 <= end_aligned_start <= first_missing < len(frame_map):
                     normalized, _ = self._overlapping_spectrograms(
-                        [end_aligned_start / fps], i, converts_linear, device_conversion
+                        audio,
+                        [end_aligned_start / fps],
+                        i,
+                        converts_linear,
+                        device_conversion,
                     )
                     if normalized is not None and len(normalized):
                         tail = self._predict_overlapping_frames(
@@ -605,13 +630,13 @@ class Predictor(ScoreLabeler):
         return average if coverage is None else (average, coverage[: len(average)])
 
     def _overlapping_spectrograms(
-        self, start_times, model_index, converts_linear, device_conversion
+        self, audio, start_times, model_index, converts_linear, device_conversion
     ):
         if not converts_linear:
-            return self.audio.get_spectrograms(start_times)
+            return audio.get_spectrograms(start_times)
 
         settings = self.model_audio_settings[model_index]
-        return self.audio.get_spectrograms(
+        return audio.get_spectrograms(
             start_times,
             convert_to_db=settings["convert_to_db"] and not device_conversion,
             top_db=settings["top_db"],
@@ -735,6 +760,10 @@ class Predictor(ScoreLabeler):
 
         if hasattr(cfg, "infer"):
             info["inference"] = util.cfg_to_pure(cfg.infer)
+            if self.alternate_channel_model is not None:
+                info["inference"].update(
+                    alternate_channel_model=self.alternate_channel_model
+                )
         if metadata is not None:
             info.update(metadata)
 

@@ -66,6 +66,7 @@ def test_manifest_uses_checkpoint_completed_epochs(tmp_path):
     )
     predictor = SimpleNamespace(
         models=[model],
+        alternate_channel_model=0,
         class_names=["Species"],
         class_codes=["SPEC"],
         cfg=BaseConfig(),
@@ -76,4 +77,5 @@ def test_manifest_uses_checkpoint_completed_epochs(tmp_path):
 
     with open(tmp_path / "manifest.yaml") as manifest_file:
         manifest = yaml.safe_load(manifest_file)
+    assert manifest["inference"]["alternate_channel_model"] == 0
     assert manifest["model 1"]["train"]["num_epochs"] == 43

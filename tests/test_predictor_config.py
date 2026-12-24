@@ -72,3 +72,13 @@ def test_explicit_audio_override_wins_over_checkpoint(monkeypatch):
 
     assert predictor.cfg.audio.sampling_rate == 22050
     assert predictor.audio.sampling_rate == 22050
+
+
+def test_db_override_applies_to_per_model_conversion(monkeypatch):
+    cfg = BaseConfig()
+    predictor, model = make_predictor(
+        monkeypatch, cfg, 32000, audio_overrides={"top_db": 60}
+    )
+    assert predictor.audio.cfg.audio.top_db == 60
+    assert predictor.model_audio_settings[0]["top_db"] == 60
+    assert model.training_cfg["audio"]["top_db"] == cfg.audio.top_db == 80

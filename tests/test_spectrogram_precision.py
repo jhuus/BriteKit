@@ -134,6 +134,11 @@ def test_extraction_pickle_mixed_precision_training_and_reextraction(
             assert kwargs["convert_to_db"] is False
             return np.stack([values for _ in offsets]), None
 
+        def iter_spectrogram_batches(self, offsets):
+            # Re-extraction consumes batches of indexed linear spectra.
+            specs, _ = self.get_spectrograms(offsets, convert_to_db=False)
+            yield list(enumerate(specs))
+
     monkeypatch.setattr("britekit.core.audio.Audio", FakeAudio)
     db_path = str(tmp_path / "training.db")
     recording = tmp_path / "recording.wav"
