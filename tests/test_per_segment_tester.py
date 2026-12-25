@@ -184,3 +184,48 @@ def test_rpt_test_forwards_skip_matrices(
         save_matrices=False,
     )
     tester_class.return_value.run.assert_called_once_with()
+
+
+def test_pw_auc_weights_precision_before_averaging_and_groups_ties():
+    tester = make_tester()
+    tester.y_true_trained = np.array([[1, 0, 0], [0, 0, 1]])
+    tester.y_pred_trained = np.array([[0.9, 0.95, 0.7], [0.1, 0.2, 0.7]])
+    tester.y_true_annotated = tester.y_true_trained[:, [0, 2]]
+    tester.y_pred_annotated = tester.y_pred_trained[:, [0, 2]]
+
+    # A has precision 1, C has a tie at precision 1/2. Including B's
+    # false positive, both micro recall steps have precision 1/2.
+    assert tester.get_pw_auc_stats() == pytest.approx({2: 0.4375, 3: 0.34375})
+    assert tester._pw_auc_summary() == ["PW-AUC(2) = 0.4375\n", "PW-AUC(3) = 0.3438\n"]
+
+
+def test_pw_auc_uses_recall_increments_for_a_single_class():
+    tester = make_tester()
+    tester.y_true_trained = tester.y_true_annotated = np.array([[1], [0], [1]])
+    tester.y_pred_trained = tester.y_pred_annotated = np.array([[0.9], [0.8], [0.7]])
+    assert tester.get_pw_auc_stats() == pytest.approx(
+        {gamma: (1 + (2 / 3) ** gamma) / 2 for gamma in (2, 3)}
+    )
+
+
+def test_max_recall_uses_all_qualifying_thresholds_including_equality():
+    precision = np.array([0.89999, 0.90, 0.88, 0.94999, 0.95, 0.92, 0.99, 1.0])
+    recall = np.array([1.0, 0.86, 0.82, 0.8, 0.72, 0.65, 0.5, 0.0])
+    assert BaseTester._recall_summary(precision, recall, "trained") == [
+        "Maximum recall at precision >= 0.90 (trained) = 86.00%\n",
+        "Maximum recall at precision >= 0.95 (trained) = 72.00%\n",
+    ]
+
+
+def test_recall_at_precision_includes_unannotated_false_positives():
+    tester = make_tester()
+    tester.y_true_trained = np.array([[1, 0, 0], [0, 0, 1]])
+    tester.y_pred_trained = np.array([[0.9, 0.95, 0.1], [0.1, 0.2, 0.7]])
+    tester.y_true_annotated = tester.y_true_trained[:, [0, 2]]
+    tester.y_pred_annotated = tester.y_pred_trained[:, [0, 2]]
+    assert tester._micro_recall_summary() == [
+        "Maximum recall at precision >= 0.90 (annotated) = 100.00%\n",
+        "Maximum recall at precision >= 0.95 (annotated) = 100.00%\n",
+        "Maximum recall at precision >= 0.90 (trained) = 0.00%\n",
+        "Maximum recall at precision >= 0.95 (trained) = 0.00%\n",
+    ]

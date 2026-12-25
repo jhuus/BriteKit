@@ -409,6 +409,67 @@ class BaseTester:
 
         raise ValueError(f"Invalid AUC metric: {metric}")
 
+    def get_pw_auc_stats(self) -> dict[int, float]:
+        """Combine annotated macro and trained micro AP using precision ** gamma.
+
+        As in average precision, each threshold contributes its precision
+        raised to gamma times the recall gained at that threshold.
+        """
+        import numpy as np
+        from sklearn.metrics import precision_recall_curve
+
+        gammas = (2, 3)
+
+        def areas(truth, scores):
+            precision, recall, _ = precision_recall_curve(truth, scores)
+            # sklearn returns decreasing recall and an extra terminal point.
+            gains = -np.diff(recall)
+            return np.array(
+                [np.sum(gains * precision[:-1] ** gamma) for gamma in gammas]
+            )
+
+        macro = np.mean(
+            [
+                areas(truth, scores)
+                for truth, scores in zip(
+                    self.y_true_annotated.T, self.y_pred_annotated.T
+                )
+            ],
+            axis=0,
+        )
+        micro = areas(self.y_true_trained.ravel(), self.y_pred_trained.ravel())
+        return dict(zip(gammas, (macro + micro) / 2))
+
+    def _pw_auc_summary(self) -> list[str]:
+        return [
+            f"PW-AUC({gamma}) = {score:.4f}\n"
+            for gamma, score in self.get_pw_auc_stats().items()
+        ]
+
+    @staticmethod
+    def _recall_summary(precision, recall, scope: str) -> list[str]:
+        """Find the best micro recall at any threshold meeting each precision floor."""
+        lines = []
+        for target in (0.90, 0.95):
+            best = recall[precision >= target].max(initial=0.0)
+            lines.append(
+                f"Maximum recall at precision >= {target:.2f} ({scope}) = {best:.2%}\n"
+            )
+        return lines
+
+    def _micro_recall_summary(self) -> list[str]:
+        """Use exact score thresholds when the report has no full PR curves."""
+        from sklearn.metrics import precision_recall_curve
+
+        lines = []
+        for scope, truth, scores in (
+            ("annotated", self.y_true_annotated, self.y_pred_annotated),
+            ("trained", self.y_true_trained, self.y_pred_trained),
+        ):
+            precision, recall, _ = precision_recall_curve(truth.ravel(), scores.ravel())
+            lines.extend(self._recall_summary(precision, recall, scope))
+        return lines
+
     def get_pr_auc_stats(self):
         """
         Calculate Precision-Recall Area-Under-Curve (PR-AUC) statistics.

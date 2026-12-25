@@ -432,6 +432,20 @@ class PerBlockTester(BaseTester):
         rpt.append(
             f"      Recall (blocks) = {100 * self.details_dict['recall_trained']:.2f}%\n"
         )
+        rpt.extend(self._pw_auc_summary())
+        if self.gen_pr_table:
+            rpt.extend(
+                self._recall_summary(
+                    precision_annotated_fine, recall_annotated_fine, "annotated"
+                )
+            )
+            rpt.extend(
+                self._recall_summary(
+                    precision_trained_fine, recall_trained_fine, "trained"
+                )
+            )
+        else:
+            rpt.extend(self._micro_recall_summary())
         logging.info("")
         with open(os.path.join(self.output_dir, "summary_report.txt"), "w") as summary:
             for rpt_line in rpt:
