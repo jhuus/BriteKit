@@ -436,12 +436,8 @@ class PerBlockTester(BaseTester):
         if self.gen_pr_table:
             rpt.extend(
                 self._recall_summary(
-                    precision_annotated_fine, recall_annotated_fine, "annotated"
-                )
-            )
-            rpt.extend(
-                self._recall_summary(
-                    precision_trained_fine, recall_trained_fine, "trained"
+                    (precision_annotated_fine, recall_annotated_fine),
+                    (precision_trained_fine, recall_trained_fine),
                 )
             )
         else:

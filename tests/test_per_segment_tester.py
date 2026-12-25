@@ -209,11 +209,17 @@ def test_pw_auc_uses_recall_increments_for_a_single_class():
 
 
 def test_max_recall_uses_all_qualifying_thresholds_including_equality():
-    precision = np.array([0.89999, 0.90, 0.88, 0.94999, 0.95, 0.92, 0.99, 1.0])
-    recall = np.array([1.0, 0.86, 0.82, 0.8, 0.72, 0.65, 0.5, 0.0])
-    assert BaseTester._recall_summary(precision, recall, "trained") == [
-        "Maximum recall at precision >= 0.90 (trained) = 86.00%\n",
-        "Maximum recall at precision >= 0.95 (trained) = 72.00%\n",
+    precision = np.array(
+        [0.80, 0.85, 0.89999, 0.90, 0.88, 0.94999, 0.95, 0.92, 0.99, 1.0]
+    )
+    recall = np.array([1.0, 0.96, 0.91, 0.86, 0.82, 0.8, 0.72, 0.65, 0.5, 0.0])
+    assert BaseTester._recall_summary(
+        (precision, recall), (np.array([0.96]), np.array([0.6]))
+    ) == [
+        "Maximum recall at precision >= 0.80 (combined) = 80.00%\n",
+        "Maximum recall at precision >= 0.85 (combined) = 78.00%\n",
+        "Maximum recall at precision >= 0.90 (combined) = 73.00%\n",
+        "Maximum recall at precision >= 0.95 (combined) = 66.00%\n",
     ]
 
 
@@ -224,8 +230,8 @@ def test_recall_at_precision_includes_unannotated_false_positives():
     tester.y_true_annotated = tester.y_true_trained[:, [0, 2]]
     tester.y_pred_annotated = tester.y_pred_trained[:, [0, 2]]
     assert tester._micro_recall_summary() == [
-        "Maximum recall at precision >= 0.90 (annotated) = 100.00%\n",
-        "Maximum recall at precision >= 0.95 (annotated) = 100.00%\n",
-        "Maximum recall at precision >= 0.90 (trained) = 0.00%\n",
-        "Maximum recall at precision >= 0.95 (trained) = 0.00%\n",
+        "Maximum recall at precision >= 0.80 (combined) = 50.00%\n",
+        "Maximum recall at precision >= 0.85 (combined) = 50.00%\n",
+        "Maximum recall at precision >= 0.90 (combined) = 50.00%\n",
+        "Maximum recall at precision >= 0.95 (combined) = 50.00%\n",
     ]

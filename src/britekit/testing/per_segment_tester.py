@@ -542,9 +542,11 @@ class PerSegmentTester(BaseTester):
         )
         rpt.extend(self._pw_auc_summary())
         rpt.extend(
-            self._recall_summary(precision_annotated, recall_annotated, "annotated")
+            self._recall_summary(
+                (precision_annotated, recall_annotated),
+                (precision_trained, recall_trained),
+            )
         )
-        rpt.extend(self._recall_summary(precision_trained, recall_trained, "trained"))
         rpt.append(
             f"Average of macro-ROC-annotated and micro-ROC-trained = {self.roc_auc_dict['combined_roc_auc_trained']:.4f}\n"
         )

@@ -447,13 +447,19 @@ class BaseTester:
         ]
 
     @staticmethod
-    def _recall_summary(precision, recall, scope: str) -> list[str]:
-        """Find the best micro recall at any threshold meeting each precision floor."""
+    def _recall_summary(annotated_curve, trained_curve) -> list[str]:
+        """Average the two independently maximized recalls at each precision floor."""
         lines = []
-        for target in (0.90, 0.95):
-            best = recall[precision >= target].max(initial=0.0)
+        for target in (0.80, 0.85, 0.90, 0.95):
+            combined = (
+                sum(
+                    recall[precision >= target].max(initial=0.0)
+                    for precision, recall in (annotated_curve, trained_curve)
+                )
+                / 2
+            )
             lines.append(
-                f"Maximum recall at precision >= {target:.2f} ({scope}) = {best:.2%}\n"
+                f"Maximum recall at precision >= {target:.2f} (combined) = {combined:.2%}\n"
             )
         return lines
 
@@ -461,14 +467,13 @@ class BaseTester:
         """Use exact score thresholds when the report has no full PR curves."""
         from sklearn.metrics import precision_recall_curve
 
-        lines = []
-        for scope, truth, scores in (
-            ("annotated", self.y_true_annotated, self.y_pred_annotated),
-            ("trained", self.y_true_trained, self.y_pred_trained),
-        ):
-            precision, recall, _ = precision_recall_curve(truth.ravel(), scores.ravel())
-            lines.extend(self._recall_summary(precision, recall, scope))
-        return lines
+        def curve(truth, scores):
+            return precision_recall_curve(truth.ravel(), scores.ravel())[:2]
+
+        return self._recall_summary(
+            curve(self.y_true_annotated, self.y_pred_annotated),
+            curve(self.y_true_trained, self.y_pred_trained),
+        )
 
     def get_pr_auc_stats(self):
         """
