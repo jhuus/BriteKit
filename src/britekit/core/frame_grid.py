@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+from scipy.special import expit, logit
 
 from britekit.core.exceptions import InferenceError
 
@@ -26,6 +27,7 @@ def pool_frames(
     end: float,
     *,
     window_duration: float | None = None,
+    logit_pooling: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Average uniformly spaced scores by their real-audio overlap with grid bins."""
     hop = 1 / native_rate
@@ -41,15 +43,36 @@ def pool_frames(
         first_native = np.floor((left - start) * native_rate).astype(np.int64)
         weights = np.zeros(len(indexes), dtype=np.float64)
         weighted = np.zeros((len(indexes), native.shape[1]), dtype=np.float64)
+        if logit_pooling:
+            # Transform only the native windows that can contribute to this block.
+            first_source = max(0, int(first_native[0]) - previous)
+            stop = int(first_native[-1]) + math.ceil(native_rate / frame_rate) + 1
+            values = native[first_source:stop].astype(np.float64)
+            np.clip(values, 1e-7, 1 - 1e-7, out=values)
+            logit(values, out=values)
+            contributors = np.zeros(len(indexes), dtype=np.int32)
+            last_source = np.zeros(len(indexes), dtype=np.int64)
         for offset in range(-previous, math.ceil(native_rate / frame_rate) + 1):
             source = first_native + offset
             overlap = np.minimum(right, start + (source + 1) / native_rate + extension)
             overlap -= np.maximum(left, start + source / native_rate)
             valid = (overlap > 0) & (source >= 0) & (source < len(native))
             duration = overlap[valid]
-            weighted[valid] += native[source[valid]] * duration[:, None]
+            if logit_pooling:
+                contributors[valid] += 1
+                last_source[valid] = source[valid]
+                values_for_bins = values[source[valid] - first_source]
+            else:
+                values_for_bins = native[source[valid]]
+            weighted[valid] += values_for_bins * duration[:, None]
             weights[valid] += duration
         available = weights > 0
-        scores[indexes[available]] = weighted[available] / weights[available, None]
+        if logit_pooling:
+            single = contributors == 1
+            scores[indexes[single]] = native[last_source[single]]
+            mixed = contributors > 1
+            scores[indexes[mixed]] = expit(weighted[mixed] / weights[mixed, None])
+        else:
+            scores[indexes[available]] = weighted[available] / weights[available, None]
         coverage[indexes] = available
     return scores, coverage

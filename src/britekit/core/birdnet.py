@@ -50,7 +50,11 @@ class BirdNetPredictor:
         batch_size: int = 1,
         frame_rate: float = 4.0,
         overlap_seconds: float = 0.0,
+        overlap_pooling: str = "probability",
     ) -> None:
+        if overlap_pooling not in ("probability", "logit"):
+            raise ValueError("BirdNET overlap_pooling must be probability or logit")
+        self.overlap_pooling = overlap_pooling
         if batch_size < 1:
             raise ValueError("BirdNET batch size must be positive")
         if label_count < 1:
@@ -116,9 +120,11 @@ class BirdNetPredictor:
     ) -> BirdNetFrameMap:
         """Return native probabilities on the same recording grid as Predictor.
 
-        BirdNET scores three-second segments. Each grid bin averages the scores
-        from segments that cover it, weighted by how much real audio they share
-        with the bin. The final segment is zero-padded for inference as needed.
+        BirdNET scores three-second segments. For each grid bin, average the
+        covering probabilities (default) or their logits, weighted by real
+        audio overlap. Logit pooling converts back to probabilities before
+        class mapping and preserves single-window scores. The final segment
+        is zero-padded for inference as needed.
         Pass decoded channel-first PCM to share a decode, and the main
         predictor's recording duration to match row counts.
         """
@@ -166,6 +172,8 @@ class BirdNetPredictor:
                     start,
                     end,
                     window_duration=_SEGMENT_SECONDS,
+                    logit_pooling=self.overlap_pooling == "logit"
+                    and self.overlap_seconds > 0,
                 )
                 scores[:, self._class_coverage] = pooled[:, self._direct_sources]
                 for column, group in self._maxima:
