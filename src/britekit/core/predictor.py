@@ -98,7 +98,7 @@ class Predictor(ScoreLabeler):
         model_path: str,
         device: Optional[str] = None,
         cfg: Optional[BaseConfig] = None,
-        temperature: float = DEFAULT_TEMPERATURE,
+        temperature: float | None = DEFAULT_TEMPERATURE,
         audio_overrides: Optional[Mapping[str, Any]] = None,
         alternate_channel_model: Optional[int] = None,
     ):
@@ -111,8 +111,9 @@ class Predictor(ScoreLabeler):
         - device (str, optional): Device to use for inference ('cuda', 'cpu', or 'mps').
             If None, automatically selects the best available device.
         - cfg (BaseConfig, optional): If specified, use this config.
-        - temperature (float): Positive temperature for normalized log-sum-exp pooling
-            of SED frames into fixed-length segments. Defaults to 0.015.
+        - temperature (float, optional): By default, fixed windows use 75% of the
+            highest frame score and 25% of the second highest per class. An explicit
+            positive temperature selects normalized log-sum-exp (formerly 0.015).
         - audio_overrides (mapping, optional): Explicit audio settings that take precedence
             over checkpoint metadata.
         - alternate_channel_model: Zero-based model index to score the other

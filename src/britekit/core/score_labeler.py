@@ -10,10 +10,12 @@ from britekit.core.base_config import BaseConfig
 from britekit.core.exceptions import InferenceError
 
 
-DEFAULT_TEMPERATURE = 0.015
+DEFAULT_TEMPERATURE: float | None = None
 
 
-def validate_temperature(temperature: float) -> float:
+def validate_temperature(temperature: float | None) -> float | None:
+    if temperature is None:
+        return None
     if not np.isfinite(temperature) or temperature <= 0:
         raise ValueError("temperature must be finite and positive")
     return temperature
@@ -39,7 +41,7 @@ class ScoreLabeler:
         class_codes: list[str],
         class_alt_names: list[str],
         class_alt_codes: list[str],
-        temperature: float = DEFAULT_TEMPERATURE,
+        temperature: float | None = DEFAULT_TEMPERATURE,
     ) -> None:
         self.cfg = cfg
         self.class_names: list[str] | None = class_names
@@ -99,6 +101,20 @@ class ScoreLabeler:
                 ]
 
         return labels
+
+    def _pool_windows(self, windows: np.ndarray) -> np.ndarray:
+        """Pool (windows, frames, classes) independently for each window and class."""
+        if self.temperature is not None:
+            # Preserve normalized LSE for callers explicitly supplying a temperature.
+            scaled = np.divide(windows, self.temperature, dtype=np.float32)
+            return self.temperature * (
+                logsumexp(scaled, axis=1) - np.log(np.float32(windows.shape[1]))
+            )
+        if windows.shape[1] == 1:
+            return windows[:, 0, :]
+        # Partition places the runner-up and maximum in the last two positions.
+        top = np.partition(windows, -2, axis=1)
+        return 0.75 * top[:, -1, :] + 0.25 * top[:, -2, :]
 
     def get_frame_labels(self, frame_map) -> dict[str, list[Label]]:
         """
@@ -187,31 +203,16 @@ class ScoreLabeler:
 
             num_segments = (num_frames + frames_per_segment - 1) // frames_per_segment
 
-            # Pad frames once so reshape is safe
-            pad = num_segments * frames_per_segment - num_frames
-            if pad > 0:
-                frame_map_padded = np.pad(
-                    frame_map,
-                    ((0, pad), (0, 0)),
-                    mode="constant",
-                    constant_values=0.0,
-                )
-            else:
-                frame_map_padded = frame_map
-
-            # Shape: (segments, frames_per_segment, classes)
-            seg_view = frame_map_padded.reshape(
-                num_segments, frames_per_segment, num_classes
+            # Pool the short final segment separately so padding cannot affect its score.
+            complete, tail = divmod(num_frames, frames_per_segment)
+            split = complete * frames_per_segment
+            windows = frame_map[:split].reshape(
+                complete, frames_per_segment, num_classes
             )
-
-            # Normalized log-sum-exp over real frames only.
-            temperature = self.temperature
-            counts = np.full((num_segments, 1), frames_per_segment, dtype=np.float32)
-            scaled = np.divide(seg_view, temperature, dtype=np.float32)
-            if pad:
-                counts[-1] -= pad
-                scaled[-1, -pad:, :] = -np.inf
-            seg_scores = temperature * (logsumexp(scaled, axis=1) - np.log(counts))
+            seg_scores = self._pool_windows(windows)
+            if tail:
+                last = self._pool_windows(frame_map[None, split:, :])
+                seg_scores = np.concatenate((seg_scores, last), axis=0)
 
             # Precompute segment times once
             segment_starts = np.arange(num_segments, dtype=np.float32) * segment_len

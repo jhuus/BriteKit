@@ -45,8 +45,9 @@ def analyze(
     - min_score (float, optional): Confidence threshold. Predictions below this value are excluded.
     - num_threads (int, optional): Number of threads to use for processing. Defaults to value from config.
     - overlap (float, optional): Spectrogram overlap in seconds for sliding window analysis.
-    - segment_len (float, optional): Fixed segment length in seconds. If specified, labels are
-        fixed-length; otherwise they are variable-length.
+    - segment_len (float, optional): Fixed segment length in seconds. For frame scores, each
+        class uses 75% of its highest score and 25% of its second highest in the window.
+        A lone frame keeps its score. Omit this option for variable-length labels.
     - show_progress (bool): Display progress on an interactive terminal.
     - top (bool): If true, show the top scores for the first spectrogram, then stop.
     - ckpt_path (str, optional): Path to checkpoint file or directory, overriding ckpt_folder in config.
