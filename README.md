@@ -228,6 +228,20 @@ It's usually best for a test to consist of a single directory of recordings, con
 britekit rpt-test -a recordings/annotations.csv -l labels -o <output-dir>
 ```
 If your annotations were per-block or per-recording, you would specify the `--granularity block` or `--granularity recording` argument (`--granularity segment` is the default).
+
+### Choosing a confidence threshold
+
+For segment, block and recording tests, `rpt-test` writes `pr_per_threshold_combined.csv` and `pr_per_threshold_combined.png`. Each row evaluates one distinct score from the trained prediction matrix. Scores equal to the threshold count as predictions. The plot shows combined precision and recall against that same threshold.
+
+- **Macro precision** averages precision across annotated classes with at least one prediction. A class with only false positives contributes zero. If no annotated class has a prediction, macro and combined precision are undefined and their CSV cells are blank.
+- **Macro recall** averages recall across all annotated classes. A missed class contributes zero.
+- **Micro precision and recall** pool detections across all trained classes, including false positives for classes absent from the annotations.
+- **Combined precision and recall** each average the corresponding macro and micro values with equal weight. The CSV includes both components and the number of annotated classes with predictions. Check this count because precision can rise when a difficult class stops receiving predictions.
+
+For precision targets of 0.80, 0.85, 0.90 and 0.95, `summary_report.txt` gives the lowest observed threshold meeting the target, combined precision and recall at that threshold, and annotated class coverage. It compares unrounded values and reports `not reached` when no score qualifies. Precision can decrease at higher thresholds, so check the CSV for the specific threshold you plan to use.
+
+This replaces the previous average of two independently maximized micro recalls. Existing individual curves, PR-AUC and PW-AUC are unchanged. For a target that applies to all detections pooled together, use `precision_micro_trained` in the CSV.
+
 ## Tuning
 Before tuning your model, you need to create a good test, as described in the previous section. Then you can use the [tune](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-tune) command to find optimal settings for a given test. If you are only tuning inference parameters, you can run many iterations very quickly, since no training is needed. To tune training hyperparameters, many training runs are needed, which takes longer. You can also use the [tune](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-tune) command to tune audio and spectrogram settings. In that case, every iteration extracts a new set of spectrograms, which takes even longer.
 

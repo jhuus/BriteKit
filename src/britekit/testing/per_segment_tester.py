@@ -542,9 +542,8 @@ class PerSegmentTester(BaseTester):
         )
         rpt.extend(self._pw_auc_summary())
         rpt.extend(
-            self._recall_summary(
-                (precision_annotated, recall_annotated),
-                (precision_trained, recall_trained),
+            self._output_combined_pr(
+                (precision_trained, recall_trained, threshold_trained)
             )
         )
         rpt.append(
@@ -699,32 +698,15 @@ class PerSegmentTester(BaseTester):
         )
 
     def get_pr_table(self):
-        """
-        Calculate precision-recall table across multiple thresholds.
+        """Calculate separate micro curves for annotated and trained classes.
 
-        This method evaluates precision and recall metrics at different threshold values
-        (0.01 to 1.00 in 0.01 increments) to create comprehensive precision-recall curves.
-        It calculates both per-minute granularity metrics and per-second granularity metrics.
+        Each curve uses its own distinct prediction scores in ascending order.
+        Precision and recall include a final point with no threshold. The
+        combined report uses the trained thresholds and computes annotated
+        macro metrics separately at those same scores.
 
         Returns:
-            dict: Dictionary containing precision-recall data with keys:
-                - annotated_thresholds: List of threshold values for annotated classes
-                - annotated_precisions_minutes: List of precision values (minutes) for annotated classes
-                - annotated_precisions_seconds: List of precision values (seconds) for annotated classes
-                - annotated_recalls: List of recall values for annotated classes
-                - trained_thresholds: List of threshold values for trained classes
-                - trained_precisions: List of precision values for trained classes
-                - trained_recalls: List of recall values for trained classes
-                - annotated_thresholds_fine: Fine-grained thresholds for annotated classes
-                - annotated_precisions_fine: Fine-grained precision values for annotated classes
-                - annotated_recalls_fine: Fine-grained recall values for annotated classes
-                - trained_thresholds_fine: Fine-grained thresholds for trained classes
-                - trained_precisions_fine: Fine-grained precision values for trained classes
-                - trained_recalls_fine: Fine-grained recall values for trained classes
-
-        Note:
-            Uses both manual threshold evaluation and scikit-learn's precision_recall_curve
-            for comprehensive coverage.
+            dict: Thresholds, precisions and recalls for each class set.
         """
         from sklearn import metrics
 

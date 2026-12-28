@@ -741,6 +741,11 @@ def rpt_test(
     The command generates detailed performance metrics including precision, recall,
     F1 scores, and various visualization plots to help understand model behavior.
 
+    The pr_per_threshold_combined CSV and PNG average annotated macro and trained
+    micro metrics at each shared score. The summary gives the lowest threshold
+    meeting each combined precision target, its recall and class coverage.
+    Annotated classes with no predictions count toward recall only.
+
     Args:
     - cfg_path (str, optional): Path to YAML file defining config overrides.
     - granularity (str): Evaluation granularity ("recording", "block", or "segment"). Default is "segment".

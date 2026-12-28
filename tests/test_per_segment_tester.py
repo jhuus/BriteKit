@@ -208,30 +208,77 @@ def test_pw_auc_uses_recall_increments_for_a_single_class():
     )
 
 
-def test_max_recall_uses_all_qualifying_thresholds_including_equality():
-    precision = np.array(
-        [0.80, 0.85, 0.89999, 0.90, 0.88, 0.94999, 0.95, 0.92, 0.99, 1.0]
-    )
-    recall = np.array([1.0, 0.96, 0.91, 0.86, 0.82, 0.8, 0.72, 0.65, 0.5, 0.0])
-    assert BaseTester._recall_summary(
-        (precision, recall), (np.array([0.96]), np.array([0.6]))
-    ) == [
-        "Maximum recall at precision >= 0.80 (combined) = 80.00%\n",
-        "Maximum recall at precision >= 0.85 (combined) = 78.00%\n",
-        "Maximum recall at precision >= 0.90 (combined) = 73.00%\n",
-        "Maximum recall at precision >= 0.95 (combined) = 66.00%\n",
-    ]
-
-
-def test_recall_at_precision_includes_unannotated_false_positives():
+def test_combined_pr_aligns_ties_and_unannotated_scores(tmp_path):
     tester = make_tester()
+    tester.output_dir = str(tmp_path)
     tester.y_true_trained = np.array([[1, 0, 0], [0, 0, 1]])
-    tester.y_pred_trained = np.array([[0.9, 0.95, 0.1], [0.1, 0.2, 0.7]])
+    tester.y_pred_trained = np.array(
+        [[0.9, 0.95, 0.7], [0.1, 0.8, 0.7]], dtype=np.float32
+    )
     tester.y_true_annotated = tester.y_true_trained[:, [0, 2]]
     tester.y_pred_annotated = tester.y_pred_trained[:, [0, 2]]
-    assert tester._micro_recall_summary() == [
-        "Maximum recall at precision >= 0.80 (combined) = 50.00%\n",
-        "Maximum recall at precision >= 0.85 (combined) = 50.00%\n",
-        "Maximum recall at precision >= 0.90 (combined) = 50.00%\n",
-        "Maximum recall at precision >= 0.95 (combined) = 50.00%\n",
+    curves = tester.get_pr_table()
+    trained_curve = (
+        curves["trained_precisions"],
+        curves["trained_recalls"],
+        curves["trained_thresholds"],
+    )
+    pd.testing.assert_frame_equal(
+        tester._combined_pr_table(trained_curve), tester._combined_pr_table()
+    )
+    lines = tester._output_combined_pr(trained_curve)
+    assert all("not reached" in line for line in lines[1:])
+    assert (tmp_path / "pr_per_threshold_combined.png").stat().st_size > 0
+    table = pd.read_csv(tmp_path / "pr_per_threshold_combined.csv").set_index(
+        "threshold"
+    )
+    assert table.index.tolist() == pytest.approx([0.1, 0.7, 0.8, 0.9, 0.95])
+    assert table.num_annotated_classes_predicted.tolist() == [2, 2, 1, 1, 0]
+    # Both tied C scores count. B contributes only to micro precision.
+    assert table.loc[0.7, "precision_macro_annotated"] == 0.75
+    assert table.loc[0.7, "precision_micro_trained"] == 0.4
+    assert table.loc[0.7, "precision_combined"] == pytest.approx(0.575)
+    assert table.loc[0.7, "recall_combined"] == 1
+    # C has no predictions, so it contributes only to the recall denominator.
+    assert table.loc[0.8, "precision_combined"] == pytest.approx((1 + 1 / 3) / 2)
+    assert table.loc[0.8, "recall_macro_annotated"] == 0.5
+    assert np.isnan(table.loc[0.95, "precision_combined"])
+    assert table.loc[0.95, "recall_combined"] == 0
+
+
+def test_combined_pr_summary_uses_first_exact_crossing_and_reports_coverage():
+    tester = make_tester()
+    tester.y_true_annotated = np.array([[1, 1]])
+    table = pd.DataFrame(
+        {
+            "threshold": np.array([0.1, 0.2, 0.3, 0.4], dtype=np.float32),
+            "precision_combined": [0.84999, 0.85, 0.82, 0.91],
+            "recall_combined": [1, 0.75, 0.5, 0.25],
+            "num_annotated_classes_predicted": [2, 2, 2, 1],
+        }
+    )
+    lines = tester._combined_pr_summary(table)
+    assert [line.strip() for line in lines if "Threshold" in line] == [
+        "Threshold = 0.1",
+        "Threshold = 0.2",
+        "Threshold = 0.4",
     ]
+    assert lines[6:11] == [
+        "   Precision >= 0.85:\n",
+        "      Threshold = 0.2\n",
+        "      Precision = 85.00%\n",
+        "      Recall = 75.00%\n",
+        "      Annotated classes predicted = 2/2\n",
+    ]
+    assert lines[-1] == "   Precision >= 0.95: not reached\n"
+
+
+def test_combined_pr_weights_classes_equally_for_recall():
+    tester = make_tester()
+    tester.y_true_annotated = tester.y_true_trained = np.array([[1, 1], [1, 0]])
+    tester.y_pred_annotated = tester.y_pred_trained = np.array([[0.8, 0.1], [0.8, 0.2]])
+    row = tester._combined_pr_table().iloc[-1]
+    assert row.recall_macro_annotated == 0.5
+    assert row.recall_micro_trained == pytest.approx(2 / 3)
+    assert row.recall_combined == pytest.approx((0.5 + 2 / 3) / 2)
+    assert row.precision_combined == 1

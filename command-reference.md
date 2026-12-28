@@ -1065,6 +1065,11 @@ Usage: britekit rpt-test [OPTIONS]
   recall, F1 scores, and various visualization plots to help understand model
   behavior.
 
+  The pr_per_threshold_combined CSV and PNG average annotated macro and trained
+  micro metrics at each shared score. The summary gives the lowest threshold
+  meeting each combined precision target, its recall and class coverage.
+  Annotated classes with no predictions count toward recall only.
+
 Options:
   -c, --cfg PATH                  Path to YAML file defining config overrides.
   -g, --granularity TEXT          Test annotation and reporting granularity

@@ -39,6 +39,8 @@ class BaseTester:
     Base class for test reporting classes.
     """
 
+    output_dir: str
+
     def __init__(self):
         # variables for classes in annotations
         self.y_true_annotated_df = None
@@ -446,34 +448,87 @@ class BaseTester:
             for gamma, score in self.get_pw_auc_stats().items()
         ]
 
-    @staticmethod
-    def _recall_summary(annotated_curve, trained_curve) -> list[str]:
-        """Average the two independently maximized recalls at each precision floor."""
-        lines = []
-        for target in (0.80, 0.85, 0.90, 0.95):
-            combined = (
-                sum(
-                    recall[precision >= target].max(initial=0.0)
-                    for precision, recall in (annotated_curve, trained_curve)
-                )
-                / 2
+    def _combined_pr_table(self, trained_curve=None):
+        """Evaluate annotated macro and trained micro metrics at the same scores."""
+        import numpy as np
+        import pandas as pd
+        from sklearn.metrics import precision_recall_curve
+
+        if trained_curve is None:
+            trained_curve = precision_recall_curve(
+                self.y_true_trained.ravel(), self.y_pred_trained.ravel()
             )
-            lines.append(
-                f"Maximum recall at precision >= {target:.2f} (combined) = {combined:.2%}\n"
+        micro_p, micro_r, thresholds = trained_curve
+        # sklearn appends a precision/recall endpoint without a score.
+        micro_p, micro_r = micro_p[:-1], micro_r[:-1]
+        macro_p = np.zeros(len(thresholds))
+        macro_r = np.zeros(len(thresholds))
+        coverage = np.zeros(len(thresholds), dtype=int)
+        for truth, scores in zip(self.y_true_annotated.T, self.y_pred_annotated.T):
+            # Include ties. Between two class scores the next higher score
+            # yields exactly the same detections as the shared threshold.
+            precision, recall, scores = precision_recall_curve(truth, scores)
+            indices = np.searchsorted(scores, thresholds)
+            active = indices < len(scores)
+            coverage += active
+            macro_p[active] += precision[indices[active]]
+            # The terminal recall is zero when the class has no predictions.
+            macro_r += recall[indices]
+
+        macro_p[coverage == 0] = np.nan
+        macro_p /= np.maximum(coverage, 1)
+        macro_r /= self.y_true_annotated.shape[1]
+        return pd.DataFrame(
+            {
+                "threshold": thresholds,
+                "precision_macro_annotated": macro_p,
+                "precision_micro_trained": micro_p,
+                "precision_combined": (macro_p + micro_p) / 2,
+                "recall_macro_annotated": macro_r,
+                "recall_micro_trained": micro_r,
+                "recall_combined": (macro_r + micro_r) / 2,
+                "num_annotated_classes_predicted": coverage,
+            }
+        )
+
+    def _combined_pr_summary(self, table) -> list[str]:
+        """Select the first qualifying score before rounding for display."""
+        lines = ["Combined macro/micro:\n"]
+        for target in (0.80, 0.85, 0.90, 0.95):
+            qualifying = table[table.precision_combined >= target]
+            if qualifying.empty:
+                lines.append(f"   Precision >= {target:.2f}: not reached\n")
+                continue
+            row = qualifying.iloc[0]
+            threshold = qualifying.threshold.iloc[0]
+            lines.extend(
+                [
+                    f"   Precision >= {target:.2f}:\n",
+                    f"      Threshold = {str(threshold)}\n",
+                    f"      Precision = {row.precision_combined:.2%}\n",
+                    f"      Recall = {row.recall_combined:.2%}\n",
+                    f"      Annotated classes predicted = {int(row.num_annotated_classes_predicted)}/{self.y_true_annotated.shape[1]}\n",
+                ]
             )
         return lines
 
-    def _micro_recall_summary(self) -> list[str]:
-        """Use exact score thresholds when the report has no full PR curves."""
-        from sklearn.metrics import precision_recall_curve
+    def _output_combined_pr(self, trained_curve=None) -> list[str]:
+        """Write the combined curve and return its summary report lines."""
+        from pathlib import Path
 
-        def curve(truth, scores):
-            return precision_recall_curve(truth.ravel(), scores.ravel())[:2]
+        import matplotlib.pyplot as plt
 
-        return self._recall_summary(
-            curve(self.y_true_annotated, self.y_pred_annotated),
-            curve(self.y_true_trained, self.y_pred_trained),
-        )
+        table = self._combined_pr_table(trained_curve)
+        path = Path(self.output_dir) / "pr_per_threshold_combined"
+        table.to_csv(path.with_suffix(".csv"), index=False)
+        fig, ax = plt.subplots()
+        ax.plot(table.threshold, table.precision_combined, label="Precision")
+        ax.plot(table.threshold, table.recall_combined, label="Recall")
+        ax.set(xlabel="Threshold", ylabel="Combined macro/micro score", ylim=(0, 1.02))
+        ax.legend()
+        fig.savefig(path.with_suffix(".png"))
+        plt.close(fig)
+        return self._combined_pr_summary(table)
 
     def get_pr_auc_stats(self):
         """
