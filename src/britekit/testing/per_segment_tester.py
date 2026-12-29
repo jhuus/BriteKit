@@ -39,6 +39,7 @@ class PerSegmentTester(BaseTester):
         label_dir (str): Directory containing Audacity labels.
         output_dir (str): Output directory, where reports will be written.
         threshold (float): Score threshold for precision/recall reporting.
+        min_segments (int, optional): Minimum positive segments for macro PR-AUC.
         trained_classes (list): List of trained class codes.
     """
 
@@ -54,6 +55,7 @@ class PerSegmentTester(BaseTester):
         coef: Optional[float] = None,
         inter: Optional[float] = None,
         save_matrices: bool = True,
+        min_segments: Optional[int] = None,
     ):
         """
         Initialize the PerSegmentTester.
@@ -71,6 +73,7 @@ class PerSegmentTester(BaseTester):
         self.coefficient = coef
         self.intercept = inter
         self.save_matrices = save_matrices
+        self.min_segments = min_segments
 
         self.cfg = get_config()
 
@@ -506,6 +509,18 @@ class PerSegmentTester(BaseTester):
         rpt.append(
             f"   Macro-averaged PR-AUC score = {self.pr_auc_dict['macro_pr_auc']:.4f}\n"
         )
+        if self.min_segments is not None:
+            excluded = self.pr_auc_dict["macro_excluded"]
+            total = len(self.annotated_classes)
+            rpt.append(
+                f"   Macro PR-AUC includes {total - len(excluded)}/{total} classes "
+                f"with at least {self.min_segments} positive segments.\n"
+            )
+            if excluded:
+                details = ", ".join(f"{code} ({n})" for code, n in excluded.items())
+                rpt.append(
+                    f"   Excluded from macro PR-AUC (positive segments): {details}\n"
+                )
         rpt.append(
             f"   Micro-averaged PR-AUC score = {self.pr_auc_dict['micro_pr_auc_annotated']:.4f}\n"
         )
@@ -909,7 +924,7 @@ class PerSegmentTester(BaseTester):
 
         # calculate stats
         logging.info("Calculating PR-AUC stats")
-        self.pr_auc_dict = self.get_pr_auc_stats()
+        self.pr_auc_dict = self.get_pr_auc_stats(min_positives=self.min_segments)
 
         logging.info("Calculating ROC stats")
         self.roc_auc_dict = self.get_roc_auc_stats()

@@ -728,6 +728,7 @@ def rpt_test(
     block_size: int = 60,
     precision: float = 0.95,
     save_matrices: bool = True,
+    min_segments: Optional[int] = None,
 ):
     """
     Generate comprehensive test metrics and reports comparing model predictions to ground truth.
@@ -756,11 +757,18 @@ def rpt_test(
     - min_score (float, optional): Provide detailed reports for this confidence threshold.
     - block_size (int, optional): block_size in seconds (default=60).
     - precision (float): For recording granularity, report true positive seconds at this precision. Default is 0.95.
+    - min_segments (int, optional): Minimum positive segments per class for macro PR-AUC and its combined score. Segment tests only. Defaults to all annotated classes.
     - save_matrices (bool): Write intermediate y_true/y_pred matrix CSVs for segment tests. Default is True.
     """
     from britekit.testing.per_block_tester import PerBlockTester
     from britekit.testing.per_recording_tester import PerRecordingTester
     from britekit.testing.per_segment_tester import PerSegmentTester
+
+    if min_segments is not None:
+        if not granularity.startswith("seg"):
+            raise ValueError("--min-segments requires segment granularity.")
+        if min_segments < 1:
+            raise ValueError("--min-segments must be positive.")
 
     cfg = get_config(cfg_path)
     try:
@@ -805,6 +813,7 @@ def rpt_test(
                 output_path,
                 min_score,
                 save_matrices=save_matrices,
+                min_segments=min_segments,
             ).run()
         else:
             logging.error(
@@ -893,6 +902,12 @@ def rpt_test(
     help="For granularity=recording, report TP seconds at this precision (default=.95).",
 )
 @click.option(
+    "--min-segments",
+    type=click.IntRange(min=1),
+    help="Minimum positive segments per class for macro PR-AUC and its combined score. "
+    "Segment tests only. Micro and per-class scores are unchanged.",
+)
+@click.option(
     "--save-matrices/--skip-matrices",
     default=True,
     help="Write intermediate y_true/y_pred matrix CSVs for segment tests (default: enabled).",
@@ -908,17 +923,22 @@ def _rpt_test_cmd(
     block_size: int,
     precision: float,
     save_matrices: bool,
+    min_segments: Optional[int],
 ):
     util.set_logging()
-    rpt_test(
-        cfg_path,
-        granularity,
-        annotations_path,
-        label_dir,
-        output_path,
-        recordings_path,
-        min_score,
-        block_size,
-        precision,
-        save_matrices,
-    )
+    try:
+        rpt_test(
+            cfg_path,
+            granularity,
+            annotations_path,
+            label_dir,
+            output_path,
+            recordings_path,
+            min_score,
+            block_size,
+            precision,
+            save_matrices,
+            min_segments=min_segments,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc

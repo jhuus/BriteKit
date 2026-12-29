@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from click.testing import CliRunner
 import numpy as np
 import pandas as pd
 import pytest
@@ -182,6 +183,7 @@ def test_rpt_test_forwards_skip_matrices(
         str(tmp_path / "output"),
         0.2,
         save_matrices=False,
+        min_segments=None,
     )
     tester_class.return_value.run.assert_called_once_with()
 
@@ -282,3 +284,69 @@ def test_combined_pr_weights_classes_equally_for_recall():
     assert row.recall_micro_trained == pytest.approx(2 / 3)
     assert row.recall_combined == pytest.approx((0.5 + 2 / 3) / 2)
     assert row.precision_combined == 1
+
+
+def test_min_segments_filters_only_macro_ap_and_its_combined_scores():
+    tester = make_tester()
+    tester.recording_duration = {"rec": 9.0}
+    tester.annotations = {
+        "rec": [Annotation(0, 6, "A"), Annotation(0, 1, "C"), Annotation(1, 2, "C")]
+    }
+    tester.init_y_true()
+    tester.y_true_trained = tester.y_true_trained_df.iloc[:, 1:].to_numpy()
+    tester.y_pred_trained = np.array(
+        [[0.9, 0.95, 0.1], [0.8, 0.2, 0.3], [0.1, 0.1, 0.5]]
+    )
+    tester.y_true_annotated = tester.y_true_trained[:, [0, 2]]
+    tester.y_pred_annotated = tester.y_pred_trained[:, [0, 2]]
+    full = tester.get_pr_auc_stats()
+    filtered = tester.get_pr_auc_stats(min_positives=2)
+    assert full["macro_pr_auc"] == pytest.approx(2 / 3)
+    assert filtered["macro_pr_auc"] == pytest.approx(1)
+    assert filtered["macro_excluded"] == {"C": 1}
+    assert filtered["class_pr_auc"] == full["class_pr_auc"]
+    for group in ("trained", "annotated"):
+        micro = f"micro_pr_auc_{group}"
+        assert filtered[micro] == full[micro]
+        assert filtered[f"combined_pr_auc_{group}"] == pytest.approx(
+            (1 + full[micro]) / 2
+        )
+    with pytest.raises(ValueError, match="at least 3 positive segments"):
+        tester.get_pr_auc_stats(min_positives=3)
+
+
+def test_min_segments_single_annotated_class():
+    tester = make_tester()
+    tester.annotated_classes = ["A"]
+    tester.y_true_trained = tester.y_true_annotated = np.array([[0], [1]])
+    tester.y_pred_trained = tester.y_pred_annotated = np.array([[0.2], [0.9]])
+    result = tester.get_pr_auc_stats(min_positives=1)
+    assert result["class_pr_auc"] == {"A": 1.0}
+    assert result["macro_excluded"] == {}
+
+
+def test_rpt_test_min_segments_cli(tmp_path, monkeypatch):
+    annotations = tmp_path / "annotations.csv"
+    annotations.touch()
+    monkeypatch.setattr(_reports.util, "set_logging", lambda: None)
+    monkeypatch.setattr(_reports, "get_config", MagicMock())
+    tester = MagicMock()
+    monkeypatch.setattr("britekit.testing.per_segment_tester.PerSegmentTester", tester)
+    runner = CliRunner()
+    args = [
+        "-a",
+        str(annotations),
+        "-l",
+        str(tmp_path),
+        "-o",
+        str(tmp_path),
+        "--min-segments",
+    ]
+    result = runner.invoke(_reports._rpt_test_cmd, [*args, "5"])
+    assert result.exit_code == 0, result.output
+    assert tester.call_args.kwargs["min_segments"] == 5
+    for extra in (["0"], ["-1"], ["5", "-g", "block"], ["5", "-g", "recording"]):
+        result = runner.invoke(_reports._rpt_test_cmd, [*args, *extra])
+        assert result.exit_code != 0
+        assert "--min-segments" in result.output
+    tester.assert_called_once()

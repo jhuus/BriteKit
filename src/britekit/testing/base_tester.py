@@ -530,12 +530,13 @@ class BaseTester:
         plt.close(fig)
         return self._combined_pr_summary(table)
 
-    def get_pr_auc_stats(self):
+    def get_pr_auc_stats(self, *, min_positives=None):
         """
         Calculate Precision-Recall Area-Under-Curve (PR-AUC) statistics.
 
         This method calculates PR-AUC scores using different averaging strategies:
-        - macro: Average of PR-AUC scores for each class
+        - macro: Average of per-class PR-AUC scores, optionally requiring
+          min_positives positive ground-truth rows per class
         - micro: PR-AUC calculated on flattened arrays
         - none: PR-AUC score for each class individually
 
@@ -552,31 +553,42 @@ class BaseTester:
             Macro and none averaging are only defined for classes with annotations,
             but micro averaging is defined for all trained classes
         """
+        import numpy as np
         from sklearn import metrics
 
-        macro_pr_auc = metrics.average_precision_score(
-            self.y_true_annotated, self.y_pred_annotated, average="macro"
-        )
+        # Count positive matrix rows so multiple calls in one segment count once.
+        counts = np.count_nonzero(self.y_true_annotated, axis=0)
+        eligible = counts >= (min_positives if min_positives is not None else 0)
+        if not eligible.any():
+            raise ValueError(
+                f"No annotated class has at least {min_positives} positive segments."
+            )
+
         micro_pr_auc_annotated = metrics.average_precision_score(
             self.y_true_annotated, self.y_pred_annotated, average="micro"
         )
         micro_pr_auc_trained = metrics.average_precision_score(
             self.y_true_trained, self.y_pred_trained, average="micro"
         )
-        class_pr_auc = metrics.average_precision_score(
-            self.y_true_annotated, self.y_pred_annotated, average=None
+        # sklearn returns a scalar for a single annotated class.
+        class_pr_auc = np.atleast_1d(
+            metrics.average_precision_score(
+                self.y_true_annotated, self.y_pred_annotated, average=None
+            )
         )
-        class_pr_auc_score = {}
-        if len(self.annotated_classes) == 1:
-            # class is a scalar
-            class_pr_auc_score[self.annotated_classes[0]] = class_pr_auc
-        else:
-            # class map is an array
-            for i, class_code in enumerate(self.annotated_classes):
-                class_pr_auc_score[class_code] = class_pr_auc[i]
+        macro_pr_auc = float(class_pr_auc[eligible].mean())
+        class_pr_auc_score = dict(
+            zip(self.annotated_classes, class_pr_auc, strict=True)
+        )
 
         # create a dictionary with details and return it
         ret_dict = {}
+        if min_positives is not None:
+            ret_dict["macro_excluded"] = {
+                code: int(count)
+                for code, count in zip(self.annotated_classes, counts, strict=True)
+                if count < min_positives
+            }
         ret_dict["macro_pr_auc"] = macro_pr_auc
         ret_dict["micro_pr_auc_annotated"] = micro_pr_auc_annotated
         ret_dict["micro_pr_auc_trained"] = micro_pr_auc_trained

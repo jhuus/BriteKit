@@ -229,6 +229,8 @@ britekit rpt-test -a recordings/annotations.csv -l labels -o <output-dir>
 ```
 If your annotations were per-block or per-recording, you would specify the `--granularity block` or `--granularity recording` argument (`--granularity segment` is the default).
 
+For segment tests, add `--min-segments 5` to include only classes with at least five positive segments in macro PR-AUC. Multiple calls of a species in the same segment count once. The summary lists excluded classes and uses the filtered macro score in the combined PR-AUC. Micro scores, per-class reports, ROC-AUC and threshold curves still use their usual class sets. Omit the option to include all annotated classes.
+
 ### Choosing a confidence threshold
 
 For segment, block and recording tests, `rpt-test` writes `pr_per_threshold_combined.csv` and `pr_per_threshold_combined.png`. Each row evaluates one distinct score from the trained prediction matrix. Scores equal to the threshold count as predictions. The plot shows combined precision and recall against that same threshold.
