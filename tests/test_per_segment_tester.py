@@ -201,6 +201,24 @@ def test_pw_auc_weights_precision_before_averaging_and_groups_ties():
     assert tester._pw_auc_summary() == ["PW-AUC(2) = 0.4375\n", "PW-AUC(3) = 0.3438\n"]
 
 
+def test_pw_auc_min_segments_filters_only_macro_at_five_positives():
+    tester = make_tester()
+    tester.y_true_trained = np.array([[1, 0, 1]] * 4 + [[1, 0, 0]])
+    tester.y_pred_trained = np.full((5, 3), 0.5)
+    tester.y_true_annotated = tester.y_true_trained[:, [0, 2]]
+    tester.y_pred_annotated = tester.y_pred_trained[:, [0, 2]]
+
+    # Only A qualifies for macro. Micro still counts all 9 positives in 15 ties.
+    expected = {gamma: (1 + (9 / 15) ** gamma) / 2 for gamma in (2, 3)}
+    assert tester.get_pw_auc_stats(min_positives=5) == pytest.approx(expected)
+    assert tester._pw_auc_summary(min_positives=5) == [
+        "PW-AUC(2) = 0.6800\n",
+        "PW-AUC(3) = 0.6080\n",
+    ]
+    with pytest.raises(ValueError, match="at least 6 positive segments"):
+        tester.get_pw_auc_stats(min_positives=6)
+
+
 def test_pw_auc_uses_recall_increments_for_a_single_class():
     tester = make_tester()
     tester.y_true_trained = tester.y_true_annotated = np.array([[1], [0], [1]])

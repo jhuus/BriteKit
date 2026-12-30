@@ -39,7 +39,7 @@ class PerSegmentTester(BaseTester):
         label_dir (str): Directory containing Audacity labels.
         output_dir (str): Output directory, where reports will be written.
         threshold (float): Score threshold for precision/recall reporting.
-        min_segments (int, optional): Minimum positive segments for macro PR-AUC.
+        min_segments (int, optional): Minimum positive segments for macro PR-AUC and the macro component of PW-AUC.
         trained_classes (list): List of trained class codes.
     """
 
@@ -513,13 +513,13 @@ class PerSegmentTester(BaseTester):
             excluded = self.pr_auc_dict["macro_excluded"]
             total = len(self.annotated_classes)
             rpt.append(
-                f"   Macro PR-AUC includes {total - len(excluded)}/{total} classes "
+                f"   Macro PR-AUC and the macro component of PW-AUC include {total - len(excluded)}/{total} classes "
                 f"with at least {self.min_segments} positive segments.\n"
             )
             if excluded:
                 details = ", ".join(f"{code} ({n})" for code, n in excluded.items())
                 rpt.append(
-                    f"   Excluded from macro PR-AUC (positive segments): {details}\n"
+                    f"   Excluded from both macro components (positive segments): {details}\n"
                 )
         rpt.append(
             f"   Micro-averaged PR-AUC score = {self.pr_auc_dict['micro_pr_auc_annotated']:.4f}\n"
@@ -555,7 +555,7 @@ class PerSegmentTester(BaseTester):
         rpt.append(
             f"Average of macro-PR-AUC-annotated and micro-PR-AUC-trained = {self.pr_auc_dict['combined_pr_auc_trained']:.4f}\n"
         )
-        rpt.extend(self._pw_auc_summary())
+        rpt.extend(self._pw_auc_summary(min_positives=self.min_segments))
         rpt.extend(
             self._output_combined_pr(
                 (precision_trained, recall_trained, threshold_trained)

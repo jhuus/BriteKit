@@ -757,7 +757,7 @@ def rpt_test(
     - min_score (float, optional): Provide detailed reports for this confidence threshold.
     - block_size (int, optional): block_size in seconds (default=60).
     - precision (float): For recording granularity, report true positive seconds at this precision. Default is 0.95.
-    - min_segments (int, optional): Minimum positive segments per class for macro PR-AUC and its combined score. Segment tests only. Defaults to all annotated classes.
+    - min_segments (int, optional): Minimum positive segments per class for macro PR-AUC, its combined score, and the macro component of PW-AUC. Segment tests only. Defaults to all annotated classes.
     - save_matrices (bool): Write intermediate y_true/y_pred matrix CSVs for segment tests. Default is True.
     """
     from britekit.testing.per_block_tester import PerBlockTester
@@ -904,7 +904,7 @@ def rpt_test(
 @click.option(
     "--min-segments",
     type=click.IntRange(min=1),
-    help="Minimum positive segments per class for macro PR-AUC and its combined score. "
+    help="Minimum positive segments per class for macro PR-AUC, its combined score, and the macro component of PW-AUC. "
     "Segment tests only. Micro and per-class scores are unchanged.",
 )
 @click.option(

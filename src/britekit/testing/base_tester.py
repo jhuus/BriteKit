@@ -411,11 +411,25 @@ class BaseTester:
 
         raise ValueError(f"Invalid AUC metric: {metric}")
 
-    def get_pw_auc_stats(self) -> dict[int, float]:
+    def _macro_eligibility(self, min_positives):
+        """Return positive counts and the shared macro PR-AUC and PW-AUC mask."""
+        import numpy as np
+
+        # Count positive matrix rows so multiple calls in one segment count once.
+        counts = np.count_nonzero(self.y_true_annotated, axis=0)
+        eligible = counts >= (min_positives if min_positives is not None else 0)
+        if not eligible.any():
+            raise ValueError(
+                f"No annotated class has at least {min_positives} positive segments."
+            )
+        return counts, eligible
+
+    def get_pw_auc_stats(self, *, min_positives=None) -> dict[int, float]:
         """Combine annotated macro and trained micro AP using precision ** gamma.
 
         As in average precision, each threshold contributes its precision
         raised to gamma times the recall gained at that threshold.
+        min_positives filters only the annotated classes in the macro term.
         """
         import numpy as np
         from sklearn.metrics import precision_recall_curve
@@ -430,23 +444,20 @@ class BaseTester:
                 [np.sum(gains * precision[:-1] ** gamma) for gamma in gammas]
             )
 
+        _, eligible = self._macro_eligibility(min_positives)
         macro = np.mean(
             [
-                areas(truth, scores)
-                for truth, scores in zip(
-                    self.y_true_annotated.T, self.y_pred_annotated.T
-                )
+                areas(self.y_true_annotated[:, i], self.y_pred_annotated[:, i])
+                for i in np.flatnonzero(eligible)
             ],
             axis=0,
         )
         micro = areas(self.y_true_trained.ravel(), self.y_pred_trained.ravel())
         return dict(zip(gammas, (macro + micro) / 2))
 
-    def _pw_auc_summary(self) -> list[str]:
-        return [
-            f"PW-AUC({gamma}) = {score:.4f}\n"
-            for gamma, score in self.get_pw_auc_stats().items()
-        ]
+    def _pw_auc_summary(self, *, min_positives=None) -> list[str]:
+        stats = self.get_pw_auc_stats(min_positives=min_positives)
+        return [f"PW-AUC({gamma}) = {score:.4f}\n" for gamma, score in stats.items()]
 
     def _combined_pr_table(self, trained_curve=None):
         """Evaluate annotated macro and trained micro metrics at the same scores."""
@@ -556,13 +567,7 @@ class BaseTester:
         import numpy as np
         from sklearn import metrics
 
-        # Count positive matrix rows so multiple calls in one segment count once.
-        counts = np.count_nonzero(self.y_true_annotated, axis=0)
-        eligible = counts >= (min_positives if min_positives is not None else 0)
-        if not eligible.any():
-            raise ValueError(
-                f"No annotated class has at least {min_positives} positive segments."
-            )
+        counts, eligible = self._macro_eligibility(min_positives)
 
         micro_pr_auc_annotated = metrics.average_precision_score(
             self.y_true_annotated, self.y_pred_annotated, average="micro"
