@@ -200,6 +200,7 @@ class Audio:
         self.cached_freq_scale = None
         self.path = None
         self.signal: Any = None
+        self.source_duration: float | None = None
         self.alternate: Optional[Audio] = None
         self.load_error: Optional[str] = None
         self.set_config(cfg)
@@ -374,6 +375,7 @@ class Audio:
         import numpy as np
 
         self.load_error = None
+        self.source_duration = None
         self.alternate = None
 
         if not path or not isinstance(path, str):
@@ -390,6 +392,8 @@ class Audio:
             signal, source_rate = (
                 decode_audio(path) if decoded_audio is None else decoded_audio
             )
+            # Resampling may round up by one sample. Preserve the input boundary.
+            self.source_duration = signal.shape[-1] / source_rate
             if not self.cfg.audio.choose_channel:
                 signal = signal.mean(axis=0)
             if source_rate != self.cfg.audio.sampling_rate:

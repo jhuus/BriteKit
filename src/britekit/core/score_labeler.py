@@ -1,6 +1,7 @@
 """Convert segment and frame score arrays to labeled intervals."""
 
 import logging
+import math
 from typing import Any, cast
 
 import numpy as np
@@ -8,7 +9,6 @@ from scipy.special import logsumexp
 
 from britekit.core.base_config import BaseConfig
 from britekit.core.exceptions import InferenceError
-
 
 DEFAULT_TEMPERATURE: float | None = None
 
@@ -50,16 +50,22 @@ class ScoreLabeler:
         self.class_alt_codes: list[str] | None = class_alt_codes
         self.last_frame_map: Any = None
         self.labels: Any = None
+        self._last_timing: tuple | None = None
         self.temperature = validate_temperature(temperature)
 
     def get_segment_labels(
-        self, scores, start_times: list[float]
+        self,
+        scores,
+        start_times: list[float],
+        *,
+        recording_duration: float | None = None,
     ) -> dict[str, list[Label]]:
         """
         Given an array of raw segment-level scores, return dict of labels.
 
         Args:
         - scores (np.ndarray): Array of scores of shape (num_spectrograms, num_species).
+        - recording_duration: Decoded audio length in seconds, excluding padding.
         - start_times (list[float]): Start time in seconds for each spectrogram.
 
         Returns:
@@ -88,6 +94,7 @@ class ScoreLabeler:
         num_classes = scores.shape[1]
         spec_duration = self.cfg.audio.spec_duration
         min_score = self.cfg.infer.min_score
+        limit = math.inf if recording_duration is None else recording_duration
         for i in range(num_classes):
             if min_score == 0:
                 indexes = np.arange(scores.shape[0])
@@ -96,8 +103,13 @@ class ScoreLabeler:
 
             if len(indexes) > 0:
                 labels[names[i]] = [
-                    Label(scores[j, i], start_times[j], start_times[j] + spec_duration)
+                    Label(
+                        scores[j, i],
+                        start_times[j],
+                        min(start_times[j] + spec_duration, limit),
+                    )
                     for j in indexes
+                    if start_times[j] < limit
                 ]
 
         return labels
@@ -116,12 +128,51 @@ class ScoreLabeler:
         top = np.partition(windows, -2, axis=1)
         return 0.75 * top[:, -1, :] + 0.25 * top[:, -2, :]
 
-    def get_frame_labels(self, frame_map) -> dict[str, list[Label]]:
+    def _fixed_windows(
+        self, frames: np.ndarray, fps: float, length: float
+    ) -> np.ndarray:
+        """Pool using absolute boundaries so rounding never accumulates."""
+        step = float(fps * length)
+        if not math.isfinite(step) or step < 1:
+            raise InferenceError("A fixed segment must span at least one frame.")
+        count, classes = frames.shape
+        if not count:
+            return np.empty((0, classes))
+        if not step.is_integer():
+            # Round each absolute boundary on the same grid as frame_count().
+            # A short tail may round to the end of the preceding window.
+            edges = np.rint(np.arange(math.ceil(count / step)) * step).astype(int)
+            edges = np.append(edges[edges < count], count)
+            # Keep just one pooled array for long recordings with many classes.
+            first = self._pool_windows(frames[None, : edges[1], :])
+            pooled = np.empty((len(edges) - 1, classes), dtype=first.dtype)
+            pooled[0] = first[0]
+            for i in range(1, len(pooled)):
+                window = frames[None, edges[i] : edges[i + 1], :]
+                pooled[i] = self._pool_windows(window)[0]
+            return pooled
+
+        width = int(step)
+        complete, tail = divmod(count, width)
+        split = complete * width
+        pooled = self._pool_windows(frames[:split].reshape(complete, width, classes))
+        if tail:
+            # Padding must not affect the score of the short final window.
+            pooled = np.concatenate(
+                (pooled, self._pool_windows(frames[None, split:, :]))
+            )
+        return pooled
+
+    def get_frame_labels(
+        self, frame_map, *, recording_duration: float | None = None
+    ) -> dict[str, list[Label]]:
         """
         Given a frame map, return dict of labels.
 
         Args:
         - frame_map (np.ndarray): Array of scores of shape (num_frames, num_species).
+        - recording_duration: Exact decoded length in seconds. Without it,
+          the end of the frame grid is the last available boundary.
 
         Returns:
             dict[str, list]: Dictionary mapping species names to lists of Label objects.
@@ -145,16 +196,21 @@ class ScoreLabeler:
                 f"must match number of class names ({len(self.class_names)})"
             )
 
-        # Avoid recomputation if called repeatedly on same object
-        if self.last_frame_map is not None and id(self.last_frame_map) == id(frame_map):
-            return self.labels
-
-        names = self._get_names()
-        num_frames, num_classes = frame_map.shape
-
         fps = self.cfg.train.sed_fps
         min_score = self.cfg.infer.min_score
         segment_len = self.cfg.infer.segment_len
+        timing = (recording_duration, fps, segment_len, min_score)
+        if self.last_frame_map is frame_map and self._last_timing == timing:
+            return self.labels
+
+        names = self._get_names()
+        duration = (
+            len(frame_map) / fps if recording_duration is None else recording_duration
+        )
+        if not math.isfinite(duration) or duration < 0:
+            raise InferenceError("Invalid recording duration.")
+        # Do not pool scores for padding that starts beyond the recording.
+        frames = frame_map[: math.ceil(duration * fps)]
 
         labels: dict[str, list[Label]] = {}
 
@@ -163,7 +219,7 @@ class ScoreLabeler:
         # ------------------------------------------------------------------
         if segment_len is None:
             for i, name in enumerate(names):
-                col = frame_map[:, i]
+                col = frames[:, i]
                 active = col >= min_score
 
                 if not np.any(active):
@@ -187,7 +243,7 @@ class ScoreLabeler:
                         Label(
                             float(score),
                             s / fps,
-                            e / fps,
+                            min(e / fps, duration),
                         )
                     )
 
@@ -197,32 +253,15 @@ class ScoreLabeler:
             # ------------------------------------------------------------------
             # Fixed-duration labels
             # ------------------------------------------------------------------
-            frames_per_segment = int(round(fps * segment_len))
-            if frames_per_segment <= 0:
-                raise InferenceError("frames_per_segment must be > 0")
-
-            num_segments = (num_frames + frames_per_segment - 1) // frames_per_segment
-
-            # Pool the short final segment separately so padding cannot affect its score.
-            complete, tail = divmod(num_frames, frames_per_segment)
-            split = complete * frames_per_segment
-            windows = frame_map[:split].reshape(
-                complete, frames_per_segment, num_classes
-            )
-            seg_scores = self._pool_windows(windows)
-            if tail:
-                last = self._pool_windows(frame_map[None, split:, :])
-                seg_scores = np.concatenate((seg_scores, last), axis=0)
-
-            # Precompute segment times once
-            segment_starts = np.arange(num_segments, dtype=np.float32) * segment_len
-            segment_ends = segment_starts + segment_len
-
-            min_score = self.cfg.infer.min_score
+            seg_scores = self._fixed_windows(frames, fps, segment_len)
+            boundaries = np.arange(len(seg_scores) + 1, dtype=np.float64) * segment_len
+            segment_starts = boundaries[:-1]
+            segment_ends = np.minimum(boundaries[1:], duration)
+            valid = segment_starts < segment_ends
 
             for i, name in enumerate(names):
                 scores_i = seg_scores[:, i]
-                js = np.flatnonzero(scores_i >= min_score)
+                js = np.flatnonzero((scores_i >= min_score) & valid)
 
                 if js.size == 0:
                     labels[name] = []
@@ -237,6 +276,7 @@ class ScoreLabeler:
                     for j in js
                 ]
 
+        self._last_timing = timing
         self.last_frame_map = cast(Any, frame_map)
         self.labels = cast(Any, labels)
         return labels
@@ -247,6 +287,8 @@ class ScoreLabeler:
         frame_map,
         start_times: list[float],
         recording_name: str,
+        *,
+        recording_duration: float | None = None,
     ):
         """
         Given an array of raw scores, return as a pandas dataframe.
@@ -255,6 +297,7 @@ class ScoreLabeler:
         - score_array (np.ndarray): Array of scores of shape (num_spectrograms, num_species).
         - frame_map (np.ndarray, optional): Frame-level scores of shape (num_frames, num_species).
             If provided, uses frame-level labels; otherwise uses segment-level labels.
+        - recording_duration: Decoded audio length in seconds, excluding padding.
         - start_times (list[float]): Start time in seconds for each spectrogram.
         - recording_name (str): Name of the recording for the dataframe.
 
@@ -265,9 +308,13 @@ class ScoreLabeler:
         import pandas as pd
 
         if frame_map is None:
-            labels = self.get_segment_labels(score_array, start_times)
+            labels = self.get_segment_labels(
+                score_array, start_times, recording_duration=recording_duration
+            )
         else:
-            labels = self.get_frame_labels(frame_map)
+            labels = self.get_frame_labels(
+                frame_map, recording_duration=recording_duration
+            )
 
         names = []
         recordings = []

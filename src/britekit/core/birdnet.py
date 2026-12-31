@@ -29,6 +29,7 @@ class BirdNetFrameMap:
     scores: np.ndarray
     frame_coverage: np.ndarray
     class_coverage: np.ndarray
+    duration_seconds: float | None = None
 
 
 class BirdNetPredictor:
@@ -178,7 +179,9 @@ class BirdNetPredictor:
                 scores[:, self._class_coverage] = pooled[:, self._direct_sources]
                 for column, group in self._maxima:
                     scores[:, column] = pooled[:, group].max(axis=1)
-        return BirdNetFrameMap(scores, frame_coverage, self._class_coverage.copy())
+        return BirdNetFrameMap(
+            scores, frame_coverage, self._class_coverage.copy(), duration
+        )
 
     def _predict_segments(self, audio: np.ndarray) -> np.ndarray:
         hop = self._hop_samples

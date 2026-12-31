@@ -22,7 +22,6 @@ from britekit.core.score_labeler import (
 )
 from britekit.core import util
 
-
 # Combined NumPy and CUDA input cache budget per recording and predictor.
 _OVERLAPPING_INPUT_CACHE_BYTES = 64 * 1024**2
 
@@ -135,6 +134,7 @@ class Predictor(ScoreLabeler):
         self.class_alt_codes: Optional[List[str]] = None
 
         self.last_frame_map = None
+        self._last_timing = None
         self.labels = None
         self.normalized_specs: Optional[np.ndarray] = None
         self.unnormalized_specs: Optional[np.ndarray] = None

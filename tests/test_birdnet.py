@@ -51,6 +51,7 @@ def test_birdnet_projects_batched_segments_and_clips_padding(
         "unused.wav", decoded_audio=(audio[None], rate), recording_duration_sec=4
     )
 
+    assert result.duration_seconds == len(audio) / rate
     assert len(model_batches) == 1
     batch = model_batches[0]
     assert batch.shape == (2, 3 * rate)

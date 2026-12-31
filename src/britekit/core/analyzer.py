@@ -101,7 +101,11 @@ class Analyzer:
 
             if rtype in {"csv", "both"}:
                 dataframe = predictor.get_dataframe(
-                    scores, frame_map, offsets, recording_name
+                    scores,
+                    frame_map,
+                    offsets,
+                    recording_name,
+                    recording_duration=predictor.audio.source_duration,
                 )
                 self.dataframes.append(dataframe)
 
@@ -136,9 +140,13 @@ class Analyzer:
         """
 
         if frame_map is None:
-            labels = predictor.get_segment_labels(scores, start_times)
+            labels = predictor.get_segment_labels(
+                scores, start_times, recording_duration=predictor.audio.source_duration
+            )
         else:
-            labels = predictor.get_frame_labels(frame_map)
+            labels = predictor.get_frame_labels(
+                frame_map, recording_duration=predictor.audio.source_duration
+            )
 
         try:
             with open(file_path, "w") as out_file:
@@ -148,7 +156,12 @@ class Analyzer:
                         continue
 
                     for label in labels[name]:
-                        text = f"{label.start_time:.2f}\t{label.end_time:.2f}\t{name};{label.score:.3f}\n"
+                        end = f"{label.end_time:.2f}"
+                        if float(end) != label.end_time:
+                            end = str(label.end_time)
+                        text = (
+                            f"{label.start_time:.2f}\t{end}\t{name};{label.score:.3f}\n"
+                        )
                         out_file.write(text)
         except (IOError, OSError) as e:
             raise InferenceError(
@@ -244,4 +257,6 @@ class Analyzer:
                 # sort and save
                 df = df.sort_values(by=["recording", "name", "start_time"])
 
-            df.to_csv(file_path, index=False, float_format="%.3f")
+            # Preserve sub-millisecond recording boundaries in the time columns.
+            df["score"] = df["score"].map(lambda value: f"{value:.3f}")
+            df.to_csv(file_path, index=False)

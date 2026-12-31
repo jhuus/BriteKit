@@ -128,3 +128,16 @@ def test_optional_stereo_channel_is_recording_local(monkeypatch):
     cfg.audio.choose_channel = False
     np.testing.assert_allclose(load(a, b), (a + b) / 2)
     assert source.alternate is None
+
+
+def test_source_duration_preserves_native_samples_across_resampling():
+    from britekit.core.base_config import BaseConfig
+
+    cfg = BaseConfig()
+    cfg.audio.sampling_rate = 32000
+    decoder = audio.Audio(cfg=cfg)
+    samples = np.zeros((1, 44101), dtype=np.float32)
+    signal, _ = decoder.load("sample.wav", decoded_audio=(samples, 44100))
+    assert signal is not None
+    assert decoder.source_duration == 44101 / 44100
+    assert decoder.seconds() > decoder.source_duration

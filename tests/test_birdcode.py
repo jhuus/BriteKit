@@ -100,6 +100,7 @@ def test_britekit_pcm_preserves_birdcode_downmix_and_sample_rate(
         "recording.wav", decoded_audio=decoded if shared else None
     )
 
+    assert result.duration_seconds == decoded[0].shape[-1] / decoded[1]
     assert result.scores.shape == (2, 4)
     np.testing.assert_array_equal(result.frame_coverage, True)
     assert calls == ([] if shared else ["recording.wav"])

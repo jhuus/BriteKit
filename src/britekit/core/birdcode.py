@@ -35,6 +35,7 @@ class BirdCodeFrameMap:
     scores: np.ndarray
     frame_coverage: np.ndarray
     class_coverage: np.ndarray
+    duration_seconds: float | None = None
 
 
 def _load_selected_detector(checkpoint: Path, output_labels: Sequence[str]):
@@ -285,7 +286,9 @@ class BirdCodePredictor:
             scores[:, self._direct_columns] = pooled[:, self._direct_sources]
             for column, sources in self._maximum:
                 scores[:, column] = pooled[:, sources].max(axis=1)
-        return BirdCodeFrameMap(scores, frame_coverage, self._class_coverage.copy())
+        return BirdCodeFrameMap(
+            scores, frame_coverage, self._class_coverage.copy(), duration
+        )
 
     def _predict_padded(self, audio: np.ndarray) -> np.ndarray:
         # Pad to an exact end of BirdCODE's window schedule. Its runner would
