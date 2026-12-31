@@ -2,6 +2,10 @@
 ### Classes
 - [Analyzer](#analyzer)
 - [Audio](#audio)
+- [BirdCodeFrameMap](#birdcodeframemap)
+- [BirdCodePredictor](#birdcodepredictor)
+- [BirdNetFrameMap](#birdnetframemap)
+- [BirdNetPredictor](#birdnetpredictor)
 - [Extractor](#extractor)
 - [OccurrenceDataProvider](#occurrencedataprovider)
 - [OccurrenceDatabase](#occurrencedatabase)
@@ -20,7 +24,7 @@
 ### Analyzer
 **Class**  
 ```python
-Analyzer()
+Analyzer(audio_overrides: Optional[Mapping[str, Any]] = None)
 ```
 Basic inference logic using Predictor class, with multi-threading and multi-recording support.
 
@@ -28,7 +32,7 @@ Basic inference logic using Predictor class, with multi-threading and multi-reco
 
 **run**  
 ```python
-Analyzer.run(self, input_path: str, output_path: str, rtype: str = 'audacity', start_seconds: float = 0, show: bool = False)
+Analyzer.run(self, input_path: str, output_path: str, rtype: str = 'audacity', start_seconds: float = 0, show: bool = False, show_progress: bool = False)
 ```
 Run inference.
 
@@ -43,7 +47,7 @@ For example, '71' and '1:11' have the same meaning, and cause the first 71 secon
 ### Audio
 **Class**  
 ```python
-Audio(device: Optional[str] = None, cfg: Optional[britekit.core.base_config.BaseConfig] = None)
+Audio(device: 'Optional[str]' = None, cfg: 'Optional[BaseConfig]' = None)
 ```
 Provide methods for reading audio recordings and creating spectrograms.
 
@@ -55,7 +59,7 @@ Attributes:
 
 **get_spectrograms**  
 ```python
-Audio.get_spectrograms(self, start_times: list[float], spec_duration: Optional[float] = None, freq_scale: Optional[str] = None, decibels: Optional[float] = None, top_db: Optional[int] = None, db_power: Optional[int] = None, skip_cache: bool = False)
+Audio.get_spectrograms(self, start_times: 'list[float]', spec_duration: 'Optional[float]' = None, freq_scale: 'Optional[str]' = None, decibels: 'Optional[float]' = None, top_db: 'Optional[int]' = None, db_power: 'Optional[float]' = None, skip_cache: 'bool' = False, convert_to_db: 'Optional[bool]' = None)
 ```
 Generate normalized and unnormalized spectrograms for specified time offsets.
 
@@ -64,6 +68,10 @@ Supports different frequency scales (linear, log, mel) and optional decibel conv
 Returns both normalized (0-1 range) and unnormalized versions of the spectrograms.
 
 Args:
+- convert_to_db (Optional[bool]): Convert normalized linear features with
+    the same transform used after training augmentation. Defaults to
+    cfg.audio.convert_to_db; incompatible with legacy decibels=True.
+    Conversion is per requested segment; only linear features are cached.
 - start_times (list[float]): List of start times in seconds from the beginning
     of the recording for each spectrogram.
 - spec_duration (Optional[float]): Length of each spectrogram in seconds.
@@ -74,7 +82,8 @@ Args:
     Defaults to cfg.audio.decibels.
 - top_db (Optional[int]): Maximum decibel value for normalization.
     Defaults to cfg.audio.top_db.
-- db_power (Optional[int]): Power to apply after decibel conversion.
+- db_power (Optional[float]): Exponent after normalization when convert_to_db
+    is enabled; on raw dB in the legacy decibels path.
     Defaults to cfg.audio.db_power.
 
 Returns:
@@ -84,9 +93,15 @@ Returns:
 Note:
     Returns (None, None) if no audio signal is loaded.
 
+**iter_spectrogram_batches**  
+```python
+Audio.iter_spectrogram_batches(self, offsets, batch_size=16)
+```
+Yield normalized (offset index, spectrogram) pairs for database storage.
+
 **load**  
 ```python
-Audio.load(self, path)
+Audio.load(self, path, *, decoded_audio: 'tuple[np.ndarray, int] | None' = None, keep_alternate: 'bool' = False)
 ```
 Load audio from the given recording file.
 
@@ -97,6 +112,9 @@ if choose_channel is enabled in the configuration.
 
 Args:
 - path (str): Path to the audio recording file.
+- decoded_audio: Optional channel-first PCM and sample rate from decode_audio.
+- keep_alternate: When choosing between two usable, distinct channels,
+  store the other one in self.alternate until the next load.
 
 Returns:
 
@@ -119,7 +137,7 @@ Returns:
 
 **set_config**  
 ```python
-Audio.set_config(self, cfg: Optional[britekit.core.base_config.BaseConfig] = None, resample: bool = True)
+Audio.set_config(self, cfg: 'Optional[BaseConfig]' = None, resample: 'bool' = True)
 ```
 Set or update the audio configuration for spectrogram generation.
 
@@ -150,6 +168,79 @@ Returns:
 - `int` *(Number of samples in the signal, or 0 if no signal is loaded.)*
 
 
+
+### BirdCodeFrameMap
+**Class**  
+```python
+BirdCodeFrameMap(scores: numpy.ndarray, frame_coverage: numpy.ndarray, class_coverage: numpy.ndarray) -> None
+```
+Scores in requested class order, with independent time and class masks.
+
+A score is available only when both masks are true at its row and column.
+Unavailable cells contain zero. A zero with both masks true is a valid score.
+
+### BirdCodePredictor
+**Class**  
+```python
+BirdCodePredictor(checkpoint: pathlib.Path | str, class_codes: Sequence[str], class_mapping: Mapping[str, britekit.core.birdcode.BirdCodeClassMapping], *, device: str = 'cpu', batch_size: int = 1, frame_rate: float = 4.0, output_labels: Optional[Sequence[str]] = None) -> None
+```
+Score audio using a local BirdCODE snapshot and a supplied class mapping.
+
+Install Earth Species Project's `sound-event-detection` package to load
+the detector. `class_codes` determines the output column order, and
+`class_mapping` is the regional mapping's `classes` object. Pass
+`output_labels` to select independent classifier/prototype groups before
+model construction; omit it to load the full checkpoint. Selection keeps
+upstream label order and leaves the files on disk unchanged.
+
+**Public methods & properties**
+
+**get_frame_map**  
+```python
+BirdCodePredictor.get_frame_map(self, recording_path: pathlib.Path | str, *, start_seconds: float = 0.0, recording_duration_sec: float | None = None, decoded_audio: tuple[numpy.ndarray, int] | None = None) -> britekit.core.birdcode.BirdCodeFrameMap
+```
+Return uncalibrated scores on the same grid as Predictor.
+
+Row i starts at i / frame_rate. Both duration and the first eligible
+row use Predictor's nearest-frame rounding. BirdCODE crops at the
+requested sample and pools only the actual audio within each bin.
+Pass Predictor's decoded duration when combining maps to ensure the
+same row count even when the decoders round resampled lengths differently.
+Pass channel-first PCM from decode_audio to share a decode with another model.
+
+### BirdNetFrameMap
+**Class**  
+```python
+BirdNetFrameMap(scores: numpy.ndarray, frame_coverage: numpy.ndarray, class_coverage: numpy.ndarray) -> None
+```
+Scores in requested class order, with independent time and class masks.
+
+### BirdNetPredictor
+**Class**  
+```python
+BirdNetPredictor(checkpoint: pathlib.Path | str, class_codes: Sequence[str], class_indices: Mapping[str, Union[int, Sequence[int]]], *, label_count: int, device: str = 'cpu', batch_size: int = 1, frame_rate: float = 4.0, overlap_seconds: float = 0.0, overlap_pooling: str = 'probability') -> None
+```
+Run a local BirdNET+ Preview 3.1 TorchScript checkpoint.
+
+Supply the enabled class codes and their zero-based BirdNET label indices
+from the matching label catalog. Codes absent from the index map have no
+BirdNET coverage. The class_codes sequence determines output column order.
+
+**Public methods & properties**
+
+**get_frame_map**  
+```python
+BirdNetPredictor.get_frame_map(self, recording_path: pathlib.Path | str, *, start_seconds: float = 0.0, recording_duration_sec: float | None = None, decoded_audio: tuple[numpy.ndarray, int] | None = None) -> britekit.core.birdnet.BirdNetFrameMap
+```
+Return native probabilities on the same recording grid as Predictor.
+
+BirdNET scores three-second segments. For each grid bin, average the
+covering probabilities (default) or their logits, weighted by real
+audio overlap. Logit pooling converts back to probabilities before
+class mapping and preserves single-window scores. The final segment
+is zero-padded for inference as needed.
+Pass decoded channel-first PCM to share a decode, and the main
+predictor's recording duration to match row counts.
 
 ### Extractor
 **Class**  
@@ -192,7 +283,7 @@ Returns:
 
 **extract_by_csv**  
 ```python
-Extractor.extract_by_csv(self, rec_dir: str, csv_path: str, dest_dir: Optional[str] = None)
+Extractor.extract_by_csv(self, rec_dir: str, csv_path: str, dest_dir: Optional[str] = None, *, workers: int = 1)
 ```
 Extract spectrograms that match names of spectrogram images in a given directory.
 Typically the spectrograms were generated using the 'search' or 'plot-db' commands.
@@ -230,17 +321,7 @@ Returns:
 ```python
 Extractor.insert_spectrograms(self, recording_path, offsets)
 ```
-Insert a spectrogram at each of the given offsets of the specified file.
-
-Args:
-- recording_path (str): Path to audio recording.
-- offsets (list[float]): List of offsets, where each represents number of seconds to start of spectrogram.
-
-Returns:
-
-- Number of spectrograms inserted.
-
-
+Extract and insert spectrograms at the specified recording offsets.
 
 ### OccurrenceDataProvider
 **Class**  
@@ -818,7 +899,7 @@ Note:
 ### PerSegmentTester
 **Class**  
 ```python
-PerSegmentTester(annotation_path: str, recording_dir: str, label_dir: str, output_dir: str, threshold: float, calibrate: bool = False, cutoff: float = 0.6, coef: Optional[float] = None, inter: Optional[float] = None, save_matrices: bool = True)
+PerSegmentTester(annotation_path: str, recording_dir: str, label_dir: str, output_dir: str, threshold: float, calibrate: bool = False, cutoff: float = 0.6, coef: Optional[float] = None, inter: Optional[float] = None, save_matrices: bool = True, min_segments: Optional[int] = None)
 ```
 Calculate test metrics when individual sounds are annotated in the ground truth data.
 Annotations are read as a CSV with four columns: recording, class, start_time and end_time.
@@ -835,6 +916,7 @@ Attributes:
     label_dir (str): Directory containing Audacity labels.
     output_dir (str): Output directory, where reports will be written.
     threshold (float): Score threshold for precision/recall reporting.
+    min_segments (int, optional): Minimum positive segments for macro PR-AUC and the macro component of PW-AUC.
     trained_classes (list): List of trained class codes.
 
 **Public methods & properties**
@@ -1017,7 +1099,7 @@ Note:
 ### Predictor
 **Class**  
 ```python
-Predictor(model_path: str, device: Optional[str] = None, cfg: Optional[britekit.core.base_config.BaseConfig] = None, quantile: Optional[float] = None)
+Predictor(model_path: str, device: Optional[str] = None, cfg: Optional[britekit.core.base_config.BaseConfig] = None, temperature: float | None = None, audio_overrides: Optional[Mapping[str, Any]] = None, alternate_channel_model: Optional[int] = None)
 ```
 Given a recording and a model or ensemble of models, provide methods to return scores in several formats.
 
@@ -1025,9 +1107,16 @@ Given a recording and a model or ensemble of models, provide methods to return s
 
 **get_block_scores**  
 ```python
-Predictor.get_block_scores(self, specs, start_times=None, audio_duration=None, max_models=None)
+Predictor.get_block_scores(self, specs, start_times=None, audio_duration=None, max_models=None, audio_power=None)
 ```
 Get scores in array format from the loaded models for the given block of spectrograms.
+
+For convert_to_db ensembles, specs must be normalized linear features;
+conversion is selected per checkpoint. audio_power, when supplied, is
+applied after selecting each model's representation.
+
+In mixed ensembles, segment-only models contribute their clip scores
+to each covered frame. Without any SED output the frame map is None.
 
 Args:
 - specs: Spectrograms.
@@ -1046,26 +1135,6 @@ Predictor.get_class_name(self, label: str) -> str
 ```
 Map a label (name, code, alt_name, or alt_code) back to the class name.
 
-**get_dataframe**  
-```python
-Predictor.get_dataframe(self, score_array, frame_map, start_times: list[float], recording_name: str)
-```
-Given an array of raw scores, return as a pandas dataframe.
-
-Args:
-- score_array (np.ndarray): Array of scores of shape (num_spectrograms, num_species).
-- frame_map (np.ndarray, optional): Frame-level scores of shape (num_frames, num_species).
-    If provided, uses frame-level labels; otherwise uses segment-level labels.
-- start_times (list[float]): Start time in seconds for each spectrogram.
-- recording_name (str): Name of the recording for the dataframe.
-
-Returns:
-
-- pd.DataFrame: DataFrame with columns ['recording', 'name', 'start_time', 'end_time', 'score']
-- containing all detected species segments.
-
-
-
 **get_embeddings**  
 ```python
 Predictor.get_embeddings(self, spec_array)
@@ -1081,77 +1150,50 @@ Returns:
 
 
 
-**get_frame_labels**  
-```python
-Predictor.get_frame_labels(self, frame_map) -> dict[str, list[britekit.core.predictor.Label]]
-```
-Given a frame map, return dict of labels.
-
-Args:
-- frame_map (np.ndarray): Array of scores of shape (num_frames, num_species).
-
-Returns:
-
-- dict[str, list]: Dictionary mapping species names to lists of Label objects.
-- Each Label contains (score, start_time, end_time) for detected segments.
-- Labels are either variable-duration (if segment_len is None) or
-- fixed-duration based on cfg.infer.segment_len.
-
-
-
 **get_overlapping_scores**  
 ```python
-Predictor.get_overlapping_scores(self, recording_path: str, initial_start_times: List[float])
+Predictor.get_overlapping_scores(self, recording_path: str, initial_start_times: List[float], *, return_coverage: bool = False, decoded_audio: tuple[numpy.ndarray, int] | None = None)
 ```
-This is a variant of get_recording_scores that overlaps spectrograms differently,
-and is intended mainly for models with SED classifier heads. Each model processes
-non-overlapping spectrograms. The first start_time for each model is taken from
-initial_start_times, and then non-overlapping start_times are created from there.
-For example, suppose initial_start_times = [0, .5, 1.0] and spec_duration = 3.0.
+Score a recording with staggered spectrogram windows, mainly for SED
+models. Each model starts at its assigned offset and advances by
+infer.staggered_hop_seconds, or one window duration when unset.
+For example, suppose initial_start_times = [0, .5, 1.0] and both the
+hop and window duration are 3.0 seconds.
 Then model 1 uses [0, 3, 6, ...], model 2 uses [.5, 3.5, 6.5, ...], model 3 uses
 [1, 4, 7, ...]. After that it wraps using a modulus operator, so model 4 has the same
-start_times as model 1 etc.
+start_times as model 1 etc. If a model's last window leaves a
+short uncovered tail, fill it from a separate end-aligned window.
 
 Args:
 - recording_path (str): Path to the audio recording file.
 - initial_start_times (list(float)): See description above.
+- return_coverage (bool): Also return a boolean mask of frames scored
+  by at least one model. All checkpoint classes share this mask.
+- decoded_audio: Optional channel-first PCM and original sample rate.
 
 Returns:
 
 - - avg_frame_map (np.ndarray, optional): Average frame-level scores. Shape is (num_frames, num_classes).
+- With return_coverage=True, a successful result is (avg_frame_map, coverage).
 
 
 
 **get_recording_scores**  
 ```python
-Predictor.get_recording_scores(self, recording_path: str, start_seconds: float = 0)
+Predictor.get_recording_scores(self, recording_path: str, start_seconds: float = 0, *, use_loaded_audio: bool = False)
 ```
 Get scores in array format from the loaded models for the given recording.
 
 Args:
 - recording_path (str): Path to the audio recording file.
 - start_seconds (float): Where to start processing the recording, in seconds from the start.
+- use_loaded_audio (bool): Use the signal already held by ``self.audio``
+  instead of decoding ``recording_path`` again. The caller is responsible
+  for ensuring that the loaded signal is the requested recording.
 
 Returns:
 
 - `tuple` *(A tuple containing:)* — - avg_score (np.ndarray): Average scores across all models in the ensemble. Shape is (num_spectrograms, num_classes). - avg_frame_map (np.ndarray, optional): Average frame-level scores if using SED models. Shape is (num_frames, num_classes). None if not using SED models. - start_times (list[float]): Start time in seconds for each spectrogram.
-
-
-
-**get_segment_labels**  
-```python
-Predictor.get_segment_labels(self, scores, start_times: list[float]) -> dict[str, list[britekit.core.predictor.Label]]
-```
-Given an array of raw segment-level scores, return dict of labels.
-
-Args:
-- scores (np.ndarray): Array of scores of shape (num_spectrograms, num_species).
-- start_times (list[float]): Start time in seconds for each spectrogram.
-
-Returns:
-
-- dict[str, list]: Dictionary mapping species names to lists of Label objects.
-- Each Label contains (score, start_time, end_time) for detected segments.
 
 
 
@@ -1172,7 +1214,7 @@ Return start offset per spectrogram.
 
 **save_manifest**  
 ```python
-Predictor.save_manifest(self, output_path: str, cfg=None)
+Predictor.save_manifest(self, output_path: str, cfg=None, *, metadata=None)
 ```
 Save a YAML file summarizing the inference configuration.
 
@@ -1189,7 +1231,7 @@ Args:
 
 **to_global_frames**  
 ```python
-Predictor.to_global_frames(self, frame_scores, offsets_sec: Sequence[float], recording_duration_sec: float)
+Predictor.to_global_frames(self, frame_scores, offsets_sec: Sequence[float], recording_duration_sec: float, *, coverage: numpy.ndarray | None = None)
 ```
 Map overlapping per-spectrogram frame scores onto a global frame grid.
 Use mean rather than max or weighted values.
@@ -1197,6 +1239,7 @@ Args:
 - frame_scores: (num_specs, num_classes, T_spec) scores in [0, 1].
 - offsets_sec: start time (s) for each spectrogram within the recording.
 - recording_duration_sec: total recording length in seconds.
+- coverage: optional mask to mark in place for frames receiving a score.
 Returns:
 
 - `global_frames` *((T_global, num_classes) array of scores in [0, 1].)*
@@ -1443,6 +1486,12 @@ Returns:
 - Number of records deleted.
 
 
+
+**delete_specvalues_by_recording**  
+```python
+TrainingDatabase.delete_specvalues_by_recording(self, spec_group_id: int, recording_ids)
+```
+Delete one group's spectrograms for the selected recordings.
 
 **get_all_segment_counts**  
 ```python
@@ -1788,7 +1837,7 @@ Returns:
 
 **get_spectrogram_by_class**  
 ```python
-TrainingDatabase.get_spectrogram_by_class(self, class_name: str, include_value: bool = True, include_embedding: bool = False, spec_group: str = 'default', limit: Optional[int] = None)
+TrainingDatabase.get_spectrogram_by_class(self, class_name: str, include_value: bool = True, include_embedding: bool = False, spec_group: str = 'default', limit: Optional[int] = None, sound_type: Optional[str] = None)
 ```
 Fetch joined spectrogram records for the given class.
 
@@ -1798,6 +1847,7 @@ Args:
 - include_embedding (bool, optional): If True, include embeddings in the returned objects. Default = False.
 - spec_group (str): Name of spectrogram group. Default = "default".
 - limit (int, optional): If specified, only return up to this many records.
+- sound_type (str, optional): Only return segments with this sound type for the selected class.
 
 Returns:
 
@@ -1881,6 +1931,12 @@ Returns:
 
 
 
+**insert_extracted_segments**  
+```python
+TrainingDatabase.insert_extracted_segments(self, recording_id, class_id, spec_group_id, segments)
+```
+Insert a recording's (offset, spectrogram) pairs atomically.
+
 **insert_recording**  
 ```python
 TrainingDatabase.insert_recording(self, source_id: int, filename: str, path: str, seconds: float = 0)
@@ -1901,7 +1957,7 @@ Returns:
 
 **insert_segment**  
 ```python
-TrainingDatabase.insert_segment(self, recording_id: int, offset: float)
+TrainingDatabase.insert_segment(self, recording_id: int, offset: float, *, commit: bool = True)
 ```
 Insert a Segment record.
 
@@ -1918,7 +1974,7 @@ Returns:
 
 **insert_segment_class**  
 ```python
-TrainingDatabase.insert_segment_class(self, segment_id: int, class_id: int)
+TrainingDatabase.insert_segment_class(self, segment_id: int, class_id: int, *, commit: bool = True)
 ```
 Insert a SegmentClass record, to identify a segment as containing a sound of the class.
 Spectrograms can contain sounds of multiple classes, represented by multiple SegmentClass
@@ -1981,7 +2037,7 @@ Returns:
 
 **insert_specvalue**  
 ```python
-TrainingDatabase.insert_specvalue(self, value: bytes, spec_group_id: int, segment_id: int)
+TrainingDatabase.insert_specvalue(self, value: bytes, spec_group_id: int, segment_id: int, *, commit: bool = True)
 ```
 Insert a SpecValue record.
 
@@ -2027,7 +2083,7 @@ Args:
 
 **update_segment**  
 ```python
-TrainingDatabase.update_segment(self, id: int, field: str, value)
+TrainingDatabase.update_segment(self, id: int, field: str, value, *, commit: bool = True)
 ```
 Update a record in the Segment table.
 
@@ -2095,7 +2151,7 @@ get_config(cfg_path: Optional[str] = None) -> britekit.core.base_config.BaseConf
 ### load_from_checkpoint
 **Function**  
 ```python
-load_from_checkpoint(checkpoint_path: str, multi_label: Optional[bool] = None)
+load_from_checkpoint(checkpoint_path: str, multi_label: Optional[bool] = None, apply_training_config: bool = True)
 ```
 ### load_new_model
 **Function**  

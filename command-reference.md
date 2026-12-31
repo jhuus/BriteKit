@@ -26,6 +26,7 @@
 | [britekit del-stype](#britekit-del-stype) | Delete a sound type from a database. |
 | [britekit embed](#britekit-embed) | Insert spectrogram embeddings into database. |
 | [britekit ensemble](#britekit-ensemble) | Find the best ensemble of a given size from a group of checkpoints. |
+| [britekit export-training](#britekit-export-training) | Export an indexed training store from the database. |
 | [britekit extract-all](#britekit-extract-all) | Insert all spectrograms from recordings into database. |
 | [britekit extract-by-csv](#britekit-extract-by-csv) | Insert spectrograms that correspond to rows in a CSV file. |
 | [britekit extract-by-image](#britekit-extract-by-image) | Insert spectrograms that correspond to images. |
@@ -34,13 +35,17 @@
 | [britekit init](#britekit-init) | Create default directory structure including sample files. |
 | [britekit migrate-occurrence](#britekit-migrate-occurrence) | Migrate an occurrence database to the hierarchical schema. |
 | [britekit pickle-frame](#britekit-pickle-frame) | Create a frame-label pickle from analyze-db occlusion sensitivity CSVs. |
+| [britekit pickle-frame-infer](#britekit-pickle-frame-infer) | Generate a soft frame-label pickle using an SED ensemble. |
 | [britekit pickle-occurrence](#britekit-pickle-occurrence) | Convert an occurrence database to a pickle file for use in inference. |
-| [britekit pickle-train](#britekit-pickle-train) | Convert a training database to a pickle file for use in training. |
+| [britekit pickle-train](#britekit-pickle-train) | Deprecated alias for export-training. Writes an indexed store directory. |
+| [britekit plot-by-csv](#britekit-plot-by-csv) | Plot the recording segments listed in an extract-by-csv file. |
 | [britekit plot-db](#britekit-plot-db) | Plot spectrograms from a database. |
 | [britekit plot-dir](#britekit-plot-dir) | Plot spectrograms from a directory of recordings. |
+| [britekit plot-frame](#britekit-plot-frame) | Inspect a fixed sample of frame labels and compare rounds. |
 | [britekit plot-occlude](#britekit-plot-occlude) | Plot analyze-db occlusion frame labels on spectrograms. |
 | [britekit plot-rec](#britekit-plot-rec) | Plot spectrograms from a specific recording. |
 | [britekit plot-test](#britekit-plot-test) | Plot spectrograms for a class or all classes based on test annotations. |
+| [britekit prototype-export](#britekit-prototype-export) | Export class-specific prototypes and their top matching training examples. |
 | [britekit reextract](#britekit-reextract) | Re-generate the spectrograms in a database, and add them to the database. |
 | [britekit rpt-ann](#britekit-rpt-ann) | Summarize annotations in a per-segment test. |
 | [britekit rpt-db](#britekit-rpt-db) | Generate a database summary report. |
@@ -49,7 +54,7 @@
 | [britekit rpt-labels](#britekit-rpt-labels) | Summarize the output of an inference run. |
 | [britekit rpt-test](#britekit-rpt-test) | Generate metrics and reports from test results. |
 | [britekit search](#britekit-search) | Search a database for spectrograms similar to one given. |
-| [britekit teacher-targets](#britekit-teacher-targets) | Generate soft training targets from a model ensemble. |
+| [britekit teacher-targets](#britekit-teacher-targets) | Generate soft or hard training targets from a model ensemble. |
 | [britekit train](#britekit-train) | Run training. |
 | [britekit tune](#britekit-tune) | Tune hyperparameters using exhaustive or random search. |
 | [britekit wav2mp3](#britekit-wav2mp3) | Convert uncompressed audio or flac to mp3. |
@@ -150,7 +155,7 @@ Options:
   --seg FLOAT             Optional segment length in seconds. If specified,
                           labels are fixed-length. Otherwise they are variable-
                           length.
-  --show                  If specified, show the top scores for the first
+  --top                   If specified, show the top scores for the first
                           spectrogram, then stop.
   --ckpt PATH             Path to checkpoint file or directory, overriding
                           ckpt_folder in config.
@@ -337,11 +342,15 @@ Usage: britekit copy-class [OPTIONS]
   filename+source) are reused rather than duplicated. The class must not already
   exist in the destination database.
 
+  When a limit is set, only the selected segments and their associated
+  recordings are copied.
+
 Options:
-  --src-db FILE   Path to the source training database.  [required]
-  --dest-db FILE  Path to the destination training database.  [required]
-  --name TEXT     Name of the class to copy.  [required]
-  --help          Show this message and exit.
+  --src-db FILE        Path to the source training database.  [required]
+  --dest-db FILE       Path to the destination training database.  [required]
+  --name TEXT          Name of the class to copy.  [required]
+  --max INTEGER RANGE  Randomly select up to this many segments to copy.  [x>=0]
+  --help               Show this message and exit.
 ```
 ### britekit dedup-rec
 ```
@@ -557,6 +566,29 @@ Options:
                                   runs faster.
   --help                          Show this message and exit.
 ```
+### britekit export-training
+```
+Usage: britekit export-training [OPTIONS]
+
+  Export database spectrograms to an indexed training store.
+
+  Writes original compressed spectrograms incrementally into a new directory,
+  with memory-mappable indexes and labels. Only selection metadata is held in
+  RAM. The directory must not exist; incomplete exports are not published. Use
+  its path as train.training_data when training.
+
+Options:
+  -c, --cfg PATH           Path to YAML file defining config overrides.
+  --classes TEXT           Path to CSV containing class names to export
+                           (optional). Default is all classes.
+  -d, --db TEXT            Path to the training database.
+  -o, --output TEXT        Output directory. Default is "data/training".
+  --root DIRECTORY         Root directory containing data directory.
+  -m, --max INTEGER RANGE  Maximum spectrograms assigned to each primary class.
+                           [x>=1]
+  --sgroup TEXT            Spectrogram group name. Defaults to 'default'.
+  --help                   Show this message and exit.
+```
 ### britekit extract-all
 ```
 Usage: britekit extract-all [OPTIONS]
@@ -684,20 +716,21 @@ Usage: britekit inat [OPTIONS]
   mapping the downloaded files to their iNaturalist observation URLs for
   reference.
 
-  Only observations with "research grade" quality are downloaded (excluding
-  "needs_id"). The command respects the maximum download limit and can
-  optionally add filename prefixes.
+  Observations with "needs_id" quality are excluded unless explicitly requested.
+  The command respects the maximum download limit and can optionally add
+  filename prefixes.
 
 Options:
-  --name TEXT             Species name.  [required]
-  -o, --output DIRECTORY  Output directory.  [required]
-  --max INTEGER           Maximum number of recordings to download. Default =
-                          500.
-  --noprefix              By default, filenames use an 'N' prefix and recording
-                          number. Specify this flag to skip the prefix.
-  --nover                 If specified, include recordings that have not been
-                          verified. By default they are excluded.
-  --help                  Show this message and exit.
+  --name TEXT              Species name.  [required]
+  -o, --output DIRECTORY   Output directory.  [required]
+  --max INTEGER            Maximum total matching recordings, including existing
+                           valid files. Default = 500; <=0 is unlimited.
+  --workers INTEGER RANGE  Concurrent audio downloads.  [default: 4; x>=1]
+  --noprefix               By default, filenames use an 'N' prefix and recording
+                           number. Specify this flag to skip the prefix.
+  --nover                  If specified, include recordings that have not been
+                           verified. By default they are excluded.
+  --help                   Show this message and exit.
 ```
 ### britekit init
 ```
@@ -753,6 +786,51 @@ Options:
                          boundaries.
   --help                 Show this message and exit.
 ```
+### britekit pickle-frame-infer
+```
+Usage: britekit pickle-frame-infer [OPTIONS] TRAIN_PICKLE_PATH
+
+  Generate soft frame labels using a checkpoint or ensemble.
+
+  Read the spectrograms, segment IDs and class labels from a training pickle.
+  For each segment, average the checkpoints' uncalibrated frame probabilities
+  for its labeled class. Save the same dictionary as pickle-frame: {segment_id:
+  float32 array of shape (num_frames,)}. No thresholding, padding, normalization
+  by peak score, or filling of gaps is applied, except for the full-segment
+  override below.
+
+  For segments labeled with a class in full_segment_classes, replace the entire
+  curve with ones. Names must exactly match class_names in the training pickle;
+  unknown names are errors. This can be used for classes such as Noise, Insects
+  and Other when their temporal localization is not needed. Other segments
+  retain their inferred probabilities. No classes are overridden by default.
+
+  Every segment must have exactly one class label. Checkpoints must provide SED
+  frame outputs, cover the training classes, and share the source frontend,
+  segment duration and sed_fps. Class order may differ; classes are matched by
+  code. Each checkpoint supplies its own linear-to-dB preprocessing settings.
+  The training pickle must contain features from the same frontend used to train
+  the checkpoints; it does not contain metadata to verify this fully.
+
+  Set train.frame_labels to the output file for subsequent training, with
+  audio.spec_duration and train.sed_fps matching the checkpoints. Existing
+  segment labels are retained. This does not require teacher_targets. The
+  inference device is selected automatically, as for analyze.
+
+Options:
+  --checkpoints PATH           SED checkpoint or directory containing an
+                               ensemble.  [required]
+  -o, --output FILE            Output frame-label pickle for train.frame_labels.
+                               [required]
+  -c, --cfg FILE               YAML overrides; checkpoint audio settings take
+                               precedence.
+  --batch-size INTEGER RANGE   [default: 256; x>=1]
+  --full-segment-classes FILE  Path to a text file of class names whose labeled
+                               segments receive all-one frame labels (one entry
+                               per row, no header). Names must exactly match the
+                               training pickle.
+  --help                       Show this message and exit.
+```
 ### britekit pickle-occurrence
 ```
 Usage: britekit pickle-occurrence [OPTIONS]
@@ -770,23 +848,42 @@ Options:
 ```
 Usage: britekit pickle-train [OPTIONS]
 
-  Convert database spectrograms to a pickle file for use in training.
-
-  This command extracts spectrograms from the training database and saves them
-  in a pickle file that can be efficiently loaded during model training. It can
-  process all classes in the database or specific classes specified by a CSV
-  file.
+  Deprecated alias for export-training. Writes an indexed store directory.
+  (DEPRECATED: Use export-training; output is an indexed store directory.)
 
 Options:
-  -c, --cfg PATH     Path to YAML file defining config overrides.
-  --classes TEXT     Path to CSV containing class names to pickle (optional).
-                     Default is all classes.
-  -d, --db TEXT      Path to the training database.
-  -o, --output TEXT  Output file path. Default is "data/training.pkl".
-  --root DIRECTORY   Root directory containing data directory.
-  -m, --max INTEGER  Maximum spectrograms per class.
-  --sgroup TEXT      Spectrogram group name. Defaults to 'default'.
-  --help             Show this message and exit.
+  -c, --cfg PATH           Path to YAML file defining config overrides.
+  --classes TEXT           Path to CSV containing class names to export
+                           (optional). Default is all classes.
+  -d, --db TEXT            Path to the training database.
+  -o, --output TEXT        Output directory. Default is "data/training".
+  --root DIRECTORY         Root directory containing data directory.
+  -m, --max INTEGER RANGE  Maximum spectrograms assigned to each primary class.
+                           [x>=1]
+  --sgroup TEXT            Spectrogram group name. Defaults to 'default'.
+  --help                   Show this message and exit.
+```
+### britekit plot-by-csv
+```
+Usage: britekit plot-by-csv [OPTIONS]
+
+  Plot the recording segments listed in an extract-by-csv file.
+
+  Each row supplies a recording filename or stem and a start offset in seconds.
+  Write one JPEG per distinct recording and offset using the configured segment
+  duration and spectrogram settings. Use full filenames for ambiguous stems.
+
+Options:
+  -i, --input, --rec-dir DIRECTORY
+                                  Directory containing the recordings.
+                                  [required]
+  --csv FILE                      CSV with recording and offset columns.
+                                  [required]
+  -o, --output DIRECTORY          Directory for spectrogram JPEGs.  [required]
+  -c, --cfg FILE                  YAML configuration overrides.
+  --ndims                         Hide the time and frequency axes.
+  --power FLOAT                   Raise the displayed spectrogram to this power.
+  --help                          Show this message and exit.
 ```
 ### britekit plot-db
 ```
@@ -812,6 +909,10 @@ Options:
   --sgroup TEXT           Spectrogram group name. Defaults to 'default'.
   --augment               If specified, apply the configured augmentation
                           pipeline before plotting.
+  --vmin FLOAT            Fixed lower color limit.
+  --vmax FLOAT            Fixed upper color limit.
+  --type TEXT             Only plot segments with this sound type for the
+                          selected class (e.g., song, call, unknown).
   --help                  Show this message and exit.
 ```
 ### britekit plot-dir
@@ -838,6 +939,35 @@ Options:
   --csv FILE              Path to CSV file with 'recording' and 'offset'
                           columns. If specified, only plot those segments.
   --help                  Show this message and exit.
+```
+### britekit plot-frame
+```
+Usage: britekit plot-frame [OPTIONS] FRAME_PICKLE_PATH
+
+  Save a fixed sample of spectrograms and soft frame labels for inspection.
+
+  On the first run, supply --train-pickle and --cfg describing its audio
+  settings and sed_fps. Sample up to per_class examples per class without using
+  confidence scores, preferring different recordings. Save a self-contained
+  review directory: selection.json (IDs/settings), sample.pkl (selected training
+  spectrograms), labels.pkl (selected frame labels in pickle-frame format), and
+  an HTML gallery.
+
+  For the next round, supply --baseline with that directory and the new frame
+  pickle. Reuse the exact sample and saved display settings, overlaying old and
+  new labels. No training pickle or config is needed. Missing IDs or different
+  frame lengths are errors; examples are never silently replaced or resampled.
+  Output directories must be new to preserve earlier inspection results.
+
+Options:
+  --train-pickle FILE        Training pickle for the first round.
+  --baseline DIRECTORY       Previous plot-frame output directory; reuse its
+                             sample and settings.
+  -c, --cfg FILE             Initial spectrogram and frame-grid settings.
+  -o, --output DIRECTORY     New output directory.  [required]
+  --per-class INTEGER RANGE  [default: 5; x>=1]
+  --seed INTEGER             [default: 42]
+  --help                     Show this message and exit.
 ```
 ### britekit plot-occlude
 ```
@@ -913,6 +1043,21 @@ Options:
                           more detail.
   --help                  Show this message and exit.
 ```
+### britekit prototype-export
+```
+Usage: britekit prototype-export [OPTIONS]
+
+  Export class-specific prototypes and their top matching training examples.
+
+Options:
+  --train-pickle FILE         [required]
+  --checkpoint FILE           [required]
+  --output PATH               [required]
+  --top-k INTEGER RANGE       [default: 5; x>=1]
+  --batch-size INTEGER RANGE  [default: 16; x>=1]
+  --device TEXT
+  --help                      Show this message and exit.
+```
 ### britekit reextract
 ```
 Usage: britekit reextract [OPTIONS]
@@ -950,8 +1095,8 @@ Usage: britekit rpt-ann [OPTIONS]
   Summarize per-segment annotations from a test dataset.
 
   This command reads annotation data from a CSV file and generates summary
-  reports showing the total duration of each class across all recordings and
-  per-recording breakdowns.
+  reports showing the total duration and number of distinct recordings for each
+  class, along with per-recording duration breakdowns.
 
 Options:
   -a, --annotations FILE  Path to CSV file containing annotations or ground
@@ -1010,6 +1155,17 @@ Usage: britekit rpt-iou [OPTIONS]
   union of the combined intervals). Isolated annotations and isolated labels
   each score 0. The total IoU is the mean of all scores.
 
+  Held-out IoU selects a threshold for each recording using all other
+  recordings. It maximizes mean component IoU over distinct scores from
+  annotated pairs in those recordings, choosing the highest threshold on ties.
+  The report pools all held-out components and lists each cutoff and score in
+  recordings.csv. At least two annotated recordings must have scores. Export
+  scores with -m 0 to include the full range. Only threshold selection is cross-
+  validated.
+
+  Maximum IoU, its optimal threshold (lowest on ties), and IoU AUC use the
+  configured threshold grid. The grid does not limit held-out selection.
+
 Options:
   -c, --cfg PATH          Path to YAML file defining config overrides.
   -a, --annotations FILE  Path to CSV file containing ground truth annotations.
@@ -1017,9 +1173,11 @@ Options:
   -l, --labels TEXT       Directory containing inference output (CSV file or
                           Audacity label files).  [required]
   -o, --output DIRECTORY  Path to output directory.  [required]
-  --start FLOAT           Lowest threshold to evaluate.  [default: 0.0]
-  --end FLOAT             Highest threshold to evaluate.  [default: 1.0]
-  --incr FLOAT            Threshold increment.  [default: 0.01]
+  --start FLOAT           Lowest threshold on the reporting grid.  [default:
+                          0.0]
+  --end FLOAT             Highest threshold on the reporting grid.  [default:
+                          1.0]
+  --incr FLOAT            Reporting grid increment.  [default: 0.01]
   --t1 FLOAT              First fixed threshold to report in summary and
                           recordings.csv.  [default: 0.6]
   --t2 FLOAT              Second fixed threshold to report in summary and
@@ -1088,6 +1246,10 @@ Options:
                                   (default=60).
   --precision FLOAT               For granularity=recording, report TP seconds
                                   at this precision (default=.95).
+  --min-segments INTEGER RANGE    Minimum positive segments per class for macro
+                                  PR-AUC, its combined score, and the macro
+                                  component of PW-AUC. Segment tests only. Micro
+                                  and per-class scores are unchanged.  [x>=1]
   --save-matrices / --skip-matrices
                                   Write intermediate y_true/y_pred matrix CSVs
                                   for segment tests (default: enabled).
@@ -1132,21 +1294,37 @@ Options:
 ```
 Usage: britekit teacher-targets [OPTIONS] TRAIN_PICKLE_PATH
 
-  Generate soft segment and frame targets from a checkpoint or ensemble.
+  Generate segment and frame targets from a checkpoint or ensemble.
 
-  The input must be a BriteKit training pickle containing stable segment IDs.
-  Stored spectrograms are expanded and passed to the teacher without training
-  augmentation. For an ensemble directory, probabilities are averaged across all
-  checkpoints. SED frame probabilities are stored when the teachers provide
-  them. Calibration and application-level filtering are not applied.
+  The input is an indexed training store or a legacy training pickle with stable
+  segment IDs. Stored spectrograms must match the teachers' source
+  representation. Linear features are converted to dB per teacher when its
+  checkpoint requests it, using its power, top_db, and db_power settings,
+  without training augmentation. Each checkpoint must cover the store classes.
+  Outputs are selected in store order. For an ensemble directory, probabilities
+  are averaged across all checkpoints. Targets are written batch by batch into a
+  new indexed store directory. Segment arrays use float32; optional SED frame
+  arrays use float16. The output directory must not already exist. Calibration
+  and application-level filtering are not applied. The manifest reports peak
+  exported scores on labeled positives when training labels are supplied.
 
 Options:
   --checkpoints PATH          Teacher checkpoint or directory containing an
                               ensemble.  [required]
-  -o, --output FILE           Output teacher-target pickle.  [required]
+  -o, --output DIRECTORY      New indexed teacher-target store directory (must
+                              not exist).  [required]
   -c, --cfg FILE              Path to YAML configuration overrides.
   --batch-size INTEGER RANGE  [default: 256; x>=1]
   --device [cpu|cuda|mps]
+  --classes FILE              Class CSV with a Code column matching the training
+                              pickle's class set.
+  --map-code OLD=NEW          Map a checkpoint code to a training code, e.g.
+                              BADO=BAOW. Repeat as needed.
+  --clip FLOAT RANGE          Zero final segment and frame scores at or below
+                              this value after any --hard conversion. Use 0 to
+                              disable.  [default: 0.0; 0<=x<=1]
+  --hard FLOAT RANGE          Threshold averaged clip and frame probabilities at
+                              this value (default: soft).  [0<=x<=1]
   --help                      Show this message and exit.
 ```
 ### britekit train
@@ -1156,9 +1334,10 @@ Usage: britekit train [OPTIONS]
   Train a bioacoustic recognition model using the specified configuration.
 
   This command initiates the complete training pipeline for a bioacoustic model.
-  It loads training data from the database, configures the model architecture,
-  and runs the training process with the specified hyperparameters. The training
-  includes validation, checkpointing, and progress monitoring.
+  It loads training data from a pickle or indexed store, configures the model
+  architecture, and runs the training process with the specified
+  hyperparameters. The training includes validation, checkpointing, and progress
+  monitoring.
 
   Training progress is displayed in real-time, and model checkpoints are saved
   automatically. The final trained model can be used for inference and
@@ -1168,8 +1347,10 @@ Options:
   -c, --cfg PATH          Path to YAML file defining config overrides.
   --prefix TEXT           Optional prefix to add to checkpoint names.
   --seed INTEGER          Integer seed.
-  --frame-labels PATH     Path to frame-label pickle for SED training.
-  --teacher-targets FILE  Path to soft segment targets for distillation.
+  --frame-labels PATH     Path to frame-label pickle or indexed store for SED
+                          training.
+  --teacher-targets PATH  Path to teacher-target pickle or indexed store for
+                          distillation.
   --help                  Show this message and exit.
 ```
 ### britekit tune
@@ -1254,17 +1435,19 @@ Usage: britekit xeno [OPTIONS]
   XCKEY=<key>.
 
 Options:
-  --key TEXT              Xeno-Canto API key.
-  --name TEXT             Species name.  [required]
-  -o, --output DIRECTORY  Output directory.  [required]
-  --max INTEGER           Maximum number of recordings to download. Default =
-                          500.
-  --nolic                 Specify this flag to ignore the licence. By default,
-                          exclude if licence is BY-NC-ND.
-  --sci                   Specify this flag when using a scientific name rather
-                          than a common name.
-  --seen                  Specify this flag to download only if animal-seen=yes.
-  --help                  Show this message and exit.
+  --key TEXT               Xeno-Canto API key.
+  --name TEXT              Species name.  [required]
+  -o, --output DIRECTORY   Output directory.  [required]
+  --max INTEGER            Maximum total recordings, including existing valid XC
+                           files. Default = 500; <=0 is unlimited.
+  --workers INTEGER RANGE  Concurrent audio downloads.  [default: 4; x>=1]
+  --nolic                  Specify this flag to ignore the licence. By default,
+                           exclude if licence is BY-NC-ND.
+  --sci                    Specify this flag when using a scientific name rather
+                           than a common name.
+  --seen                   Specify this flag to download only if animal-
+                           seen=yes.
+  --help                   Show this message and exit.
 ```
 ### britekit youtube
 ```

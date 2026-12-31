@@ -66,7 +66,7 @@ Args:
 ### analyze
 **Function**  
 ```python
-analyze(cfg_path: Optional[str] = None, input_path: str = '', output_path: str = '', rtype: str = 'audacity', start_seconds: float = 0, min_score: Optional[float] = None, num_threads: Optional[int] = None, overlap: Optional[float] = None, segment_len: Optional[float] = None, show: bool = False, ckpt_path: Optional[str] = None)
+analyze(cfg_path: Optional[str] = None, input_path: str = '', output_path: str = '', rtype: str = 'audacity', start_seconds: float = 0, min_score: Optional[float] = None, num_threads: Optional[int] = None, overlap: Optional[float] = None, segment_len: Optional[float] = None, top: bool = False, ckpt_path: Optional[str] = None, show_progress: bool = False)
 ```
 Run inference on audio recordings to detect and classify sounds.
 
@@ -87,7 +87,8 @@ Args:
 - segment_len (float, optional): Fixed segment length in seconds. For frame scores, each
     class uses 75% of its highest score and 25% of its second highest in the window.
     A lone frame keeps its score. Omit this option for variable-length labels.
-- show (bool): If true, show the top scores for the first spectrogram, then stop.
+- show_progress (bool): Display progress on an interactive terminal.
+- top (bool): If true, show the top scores for the first spectrogram, then stop.
 - ckpt_path (str, optional): Path to checkpoint file or directory, overriding ckpt_folder in config.
 
 ### analyze_db
@@ -179,7 +180,7 @@ Args:
     Defaults to "average.ckpt" in the input directory.
 
 ### ckpt_coreml
-**Function**
+**Function**  
 ```python
 ckpt_coreml(input_path: str, cfg_path: Optional[str] = None, batch_size: Optional[int] = None, precision: str = 'fp16', duration: Optional[float] = None)
 ```
@@ -242,7 +243,7 @@ Compile GUI location metadata from a schema-v2 occurrence database.
 ### copy_class
 **Function**  
 ```python
-copy_class(src_db_path: str, dest_db_path: str, class_name: str) -> None
+copy_class(src_db_path: str, dest_db_path: str, class_name: str, max_segments: int | None = None) -> None
 ```
 Copy a class and all its associated records from one training database to another.
 
@@ -251,10 +252,14 @@ sources), segments, spectrograms, and SegmentClass links. Records that already e
 in the destination database (matched by name or filename+source) are reused rather than
 duplicated. The class must not already exist in the destination database.
 
+When a limit is set, only the selected segments and their associated
+recordings are copied.
+
 Args:
 - src_db_path (str): Path to the source training database.
 - dest_db_path (str): Path to the destination training database.
 - class_name (str): Name of the class to copy.
+- max_segments (int | None): Maximum number of randomly selected segments.
 
 ### dedup_rec
 **Function**  
@@ -447,6 +452,28 @@ Args:
 - save_dir (str, optional): Directory to copy ensemble into.
 - greedy (bool): If true, use a greedy algorithm.
 
+### export_training
+**Function**  
+```python
+export_training(cfg_path: Optional[str] = None, classes_path: Optional[str] = None, db_path: Optional[str] = None, output_path: Optional[str] = None, root_dir: str = '', max_per_class: Optional[int] = None, spec_group: Optional[str] = None) -> None
+```
+Export database spectrograms to an indexed training store.
+
+Writes original compressed spectrograms incrementally into a new directory,
+with memory-mappable indexes and labels. Only selection metadata is held in
+RAM. The directory must not exist; incomplete exports are not published.
+Use its path as train.training_data when training.
+
+Args:
+- cfg_path (str, optional): Path to YAML file defining config overrides.
+- classes_path (str, optional): Path to CSV file containing class names to include.
+    If omitted, includes all classes in the database.
+- db_path (str, optional): Path to the training database. Defaults to cfg.train.train_db.
+- output_path (str, optional): Output indexed-store directory. Defaults to "data/training".
+- root_dir (str, optional): Root directory containing data directory. Defaults to working directory.
+- max_per_class (int, optional): Maximum number of spectrograms to include per class.
+- spec_group (str, optional): Spectrogram group name to extract from. Defaults to 'default'.
+
 ### extract_all
 **Function**  
 ```python
@@ -478,7 +505,7 @@ Args:
 ### extract_by_csv
 **Function**  
 ```python
-extract_by_csv(cfg_path: Optional[str] = None, db_path: Optional[str] = None, cat_name: Optional[str] = None, class_code: Optional[str] = None, class_name: str = '', rec_dir: str = '', csv_path: str = '', dest_dir: Optional[str] = None, src_name: Optional[str] = None, spec_group: Optional[str] = None) -> None
+extract_by_csv(cfg_path: Optional[str] = None, db_path: Optional[str] = None, cat_name: Optional[str] = None, class_code: Optional[str] = None, class_name: str = '', rec_dir: str = '', csv_path: str = '', dest_dir: Optional[str] = None, src_name: Optional[str] = None, spec_group: Optional[str] = None, *, optimize: bool = True, workers: int = 1) -> None
 ```
 Extract spectrograms that correspond to rows in a CSV file.
 
@@ -501,6 +528,8 @@ Args:
 - dest_dir (str, optional): If specified, copy used recordings to this directory.
 - src_name (str, optional): Source name for the recordings (e.g., "Xeno-Canto"). Defaults to "default".
 - spec_group (str, optional): Spectrogram group name for organizing extractions. Defaults to "default".
+- optimize (bool): Run database optimization after extraction. Defaults to True.
+- workers (int): Number of parallel audio preparation workers. Defaults to 1.
 
 ### extract_by_image
 **Function**  
@@ -553,7 +582,7 @@ Args:
 ### inat
 **Function**  
 ```python
-inat(name: str = '', output_dir: str = '', max_downloads: int = 500, no_prefix: bool = False, include_unverified: bool = False) -> None
+inat(name: str = '', output_dir: str = '', max_downloads: int = 500, no_prefix: bool = False, include_unverified: bool = False, workers: int = 4) -> None
 ```
 Download audio recordings from iNaturalist observations.
 
@@ -561,15 +590,16 @@ This command searches iNaturalist for observations of a specified species that c
 audio recordings. It downloads the audio files and creates a CSV file mapping the
 downloaded files to their iNaturalist observation URLs for reference.
 
-Only observations with "research grade" quality are downloaded (excluding "needs_id").
+Observations with "needs_id" quality are excluded unless explicitly requested.
 The command respects the maximum download limit and can optionally add filename prefixes.
 
 Args:
 - name (str): Required species name to search for (e.g., "Common Yellowthroat", "Geothlypis trichas").
 - output_dir (str): Required directory where downloaded recordings will be saved.
-- max_downloads (int): Maximum number of recordings to download. Default is 500.
+- max_downloads (int): Maximum total matching recordings, including existing valid files. Default is 500; zero or negative means unlimited.
 - no_prefix (bool): If True, skip adding "N" prefix to filenames. Default adds prefix.
 - include_unverified (bool): If true, include recordings that have not been verified. By default they are excluded.
+- workers (int): Concurrent audio downloads. Default is 4; use 1 for sequential downloads.
 
 ### init
 **Function**  
@@ -624,6 +654,46 @@ Args:
     region (default 1). Padding is clamped to the segment boundary, so a region that
     already starts at frame 0 will only be extended on the right, and vice versa.
 
+### pickle_frame_infer
+**Function**  
+```python
+pickle_frame_infer(train_pickle_path: str, checkpoint_path: str, output_path: str, cfg_path: Optional[str] = None, batch_size: int = 256, full_segment_classes: Optional[list[str]] = None) -> None
+```
+Generate soft frame labels using a checkpoint or ensemble.
+
+Read the spectrograms, segment IDs and class labels from a training pickle.
+For each segment, average the checkpoints' uncalibrated frame probabilities
+for its labeled class. Save the same dictionary as pickle-frame:
+{segment_id: float32 array of shape (num_frames,)}. No thresholding, padding,
+normalization by peak score, or filling of gaps is applied, except for the
+full-segment override below.
+
+For segments labeled with a class in full_segment_classes, replace the entire
+curve with ones. Names must exactly match class_names in the training pickle;
+unknown names are errors. This can be used for classes such as Noise, Insects
+and Other when their temporal localization is not needed. Other segments
+retain their inferred probabilities. No classes are overridden by default.
+
+Every segment must have exactly one class label. Checkpoints must provide
+SED frame outputs, cover the training classes, and share the source frontend,
+segment duration and sed_fps. Class order may differ; classes are matched by
+code. Each checkpoint supplies its own linear-to-dB preprocessing settings.
+The training pickle must contain features from the same frontend used to
+train the checkpoints; it does not contain metadata to verify this fully.
+
+Set train.frame_labels to the output file for subsequent training,
+with audio.spec_duration and train.sed_fps matching the checkpoints. Existing
+segment labels are retained. This does not require teacher_targets.
+The inference device is selected automatically, as for analyze.
+
+Args:
+- train_pickle_path (str): Training pickle containing spectrograms and stable segment IDs.
+- checkpoint_path (str): SED checkpoint or directory of ensemble checkpoints.
+- output_path (str): Output frame-label pickle, compatible with pickle-frame.
+- cfg_path (str, optional): YAML configuration overrides; checkpoint audio settings take precedence.
+- batch_size (int): Number of spectrograms per inference batch.
+- full_segment_classes (list[str], optional): Class names whose labeled segments receive all-one frame labels.
+
 ### pickle_occurrence
 **Function**  
 ```python
@@ -640,28 +710,25 @@ Args:
 ### pickle_train
 **Function**  
 ```python
-pickle_train(cfg_path: Optional[str] = None, classes_path: Optional[str] = None, db_path: Optional[str] = None, output_path: Optional[str] = None, root_dir: str = '', max_per_class: Optional[int] = None, spec_group: Optional[str] = None) -> None
+pickle_train(*args, **kwargs) -> None
 ```
-Convert database spectrograms to a pickle file for use in training.
+Deprecated alias for export_training; writes an indexed store directory.
 
-This command extracts spectrograms from the training database and saves them in a pickle file
-that can be efficiently loaded during model training. It can process all classes in the database
-or specific classes specified by a CSV file.
+### plot_by_csv
+**Function**  
+```python
+plot_by_csv(rec_dir: str, csv_path: str, output_path: str, cfg_path: Optional[str] = None, ndims: bool = False, power: Optional[float] = None)
+```
+Plot the recording segments listed in an extract-by-csv file.
 
-Args:
-- cfg_path (str, optional): Path to YAML file defining config overrides.
-- classes_path (str, optional): Path to CSV file containing class names to include.
-    If omitted, includes all classes in the database.
-- db_path (str, optional): Path to the training database. Defaults to cfg.train.train_db.
-- output_path (str, optional): Output pickle file path. Defaults to "data/training.pkl".
-- root_dir (str, optional): Root directory containing data directory. Defaults to working directory.
-- max_per_class (int, optional): Maximum number of spectrograms to include per class.
-- spec_group (str, optional): Spectrogram group name to extract from. Defaults to 'default'.
+Each row supplies a recording filename or stem and a start offset in seconds.
+Write one JPEG per distinct recording and offset using the configured segment
+duration and spectrogram settings. Use full filenames for ambiguous stems.
 
 ### plot_db
 **Function**  
 ```python
-plot_db(cfg_path: Optional[str] = None, class_name: str = '', db_path: Optional[str] = None, ndims: bool = False, max_count: Optional[float] = None, output_path: str = '', prefix: Optional[str] = None, power: Optional[float] = 1.0, spec_group: Optional[str] = None, augment: bool = False)
+plot_db(cfg_path: Optional[str] = None, class_name: str = '', db_path: Optional[str] = None, ndims: bool = False, max_count: Optional[float] = None, output_path: str = '', prefix: Optional[str] = None, power: Optional[float] = 1.0, spec_group: Optional[str] = None, augment: bool = False, vmin: Optional[float] = None, vmax: Optional[float] = None, sound_type: Optional[str] = None)
 ```
 Plot spectrograms from a training database for a specific class.
 
@@ -680,6 +747,8 @@ Args:
 - power (float, optional): Raise spectrograms to this power for visualization. Lower values show more detail.
 - spec_group (str, optional): Spectrogram group name to plot from. Defaults to "default".
 - augment (bool): If True, apply the configured augmentation pipeline before plotting.
+- vmin, vmax (float, optional): Fixed color limits for comparisons.
+- sound_type (str, optional): Only plot this sound type for the selected class (e.g., song, call, unknown).
 
 ### plot_dir
 **Function**  
@@ -701,6 +770,34 @@ Args:
 - overlap (float): Spectrogram overlap in seconds when breaking recordings into segments. Default is 0.
 - power (float): Raise spectrograms to this power for visualization. Lower values show more detail. Default is 1.0.
 - csv_path (str, optional): Path to CSV file with 'recording' and 'offset' columns. If specified, only plot the segments identified in the CSV.
+
+### plot_frame
+**Function**  
+```python
+plot_frame(frame_pickle_path: str, output_path: str, train_pickle_path: Optional[str] = None, cfg_path: Optional[str] = None, baseline_path: Optional[str] = None, per_class: int = 5, seed: int = 42) -> None
+```
+Save a fixed sample of spectrograms and soft frame labels for inspection.
+
+On the first run, supply --train-pickle and --cfg describing its audio settings
+and sed_fps. Sample up to per_class examples per class without using confidence
+scores, preferring different recordings. Save a self-contained review directory:
+selection.json (IDs/settings), sample.pkl (selected training spectrograms),
+labels.pkl (selected frame labels in pickle-frame format), and an HTML gallery.
+
+For the next round, supply --baseline with that directory and the new frame
+pickle. Reuse the exact sample and saved display settings, overlaying old and
+new labels. No training pickle or config is needed. Missing IDs or different
+frame lengths are errors; examples are never silently replaced or resampled.
+Output directories must be new to preserve earlier inspection results.
+
+Args:
+- frame_pickle_path (str): Frame-label pickle from pickle-frame-infer or pickle-frame.
+- output_path (str): New directory for the review bundle and plots.
+- train_pickle_path (str, optional): Training spectrogram pickle for the initial sample.
+- cfg_path (str, optional): YAML for the initial spectrogram display and frame grid.
+- baseline_path (str, optional): Previous plot-frame output directory to compare with.
+- per_class (int): Initial sample size per class (default 5).
+- seed (int): Initial sampling seed (default 42).
 
 ### plot_occlude
 **Function**  
@@ -765,6 +862,18 @@ Args:
 - class_name (str, optional): Optional class name. If omitted, do all annotated classes.
 - power (float, optional): Raise spectrograms to this power for visualization. Lower values show more detail.
 
+### prototype_export
+**Function**  
+```python
+prototype_export(train_pickle_path: str, checkpoint_path: str, output_path: str, top_k: int = 5, batch_size: int = 16, device: Optional[str] = None) -> None
+```
+Save prototype vectors, readout weights and top matching examples.
+
+Search all supplied examples, without augmentation or a same-species filter,
+so spurious matches remain visible. The pickle must use the checkpoint's
+frontend and class ordering. Activation locations are feature-map cells,
+not exact event boundaries or receptive-field bounds.
+
 ### reextract
 **Function**  
 ```python
@@ -796,8 +905,8 @@ rpt_ann(annotations_path: str = '', output_path: str = '')
 Summarize per-segment annotations from a test dataset.
 
 This command reads annotation data from a CSV file and generates summary reports
-showing the total duration of each class across all recordings and per-recording
-breakdowns.
+showing the total duration and number of distinct recordings for each class,
+along with per-recording duration breakdowns.
 
 Args:
 - annotations_path (str): Required path to CSV file containing per-segment annotations.
@@ -852,14 +961,24 @@ components. Each component yields one IoU score (intersection / union of the
 combined intervals). Isolated annotations and isolated labels each score 0.
 The total IoU is the mean of all scores.
 
+Held-out IoU selects a threshold for each recording using all other recordings.
+It maximizes mean component IoU over distinct scores from annotated pairs in
+those recordings, choosing the highest threshold on ties. The report pools
+all held-out components and lists each cutoff and score in recordings.csv.
+At least two annotated recordings must have scores. Export scores with -m 0
+to include the full range. Only threshold selection is cross-validated.
+
+Maximum IoU, its optimal threshold (lowest on ties), and IoU AUC use the
+configured threshold grid. The grid does not limit held-out selection.
+
 Args:
 - cfg_path (str, optional): Path to YAML file defining config overrides.
 - annotations_path (str): Required path to CSV file containing ground truth annotations.
 - label_dir (str): Required directory containing inference output (CSV or Audacity labels).
 - output_path (str): Required directory where reports will be saved.
-- start (float): Lowest threshold to evaluate (default 0.0).
-- end (float): Highest threshold to evaluate (default 1.0).
-- incr (float): Threshold increment (default 0.01).
+- start (float): Lowest threshold on the reporting grid (default 0.0).
+- end (float): Highest threshold on the reporting grid (default 1.0).
+- incr (float): Reporting grid increment (default 0.01).
 - t1 (float): First fixed threshold to report in summary and recordings.csv (default 0.6).
 - t2 (float): Second fixed threshold to report in summary and recordings.csv (default 0.8).
 
@@ -886,7 +1005,7 @@ Args:
 ### rpt_test
 **Function**  
 ```python
-rpt_test(cfg_path: Optional[str] = None, granularity: str = 'segment', annotations_path: str = '', label_dir: str = '', output_path: str = '', recordings_path: Optional[str] = None, min_score: Optional[float] = None, block_size: int = 60, precision: float = 0.95, save_matrices: bool = True)
+rpt_test(cfg_path: Optional[str] = None, granularity: str = 'segment', annotations_path: str = '', label_dir: str = '', output_path: str = '', recordings_path: Optional[str] = None, min_score: Optional[float] = None, block_size: int = 60, precision: float = 0.95, save_matrices: bool = True, min_segments: Optional[int] = None)
 ```
 Generate comprehensive test metrics and reports comparing model predictions to ground truth.
 
@@ -914,6 +1033,7 @@ Args:
 - min_score (float, optional): Provide detailed reports for this confidence threshold.
 - block_size (int, optional): block_size in seconds (default=60).
 - precision (float): For recording granularity, report true positive seconds at this precision. Default is 0.95.
+- min_segments (int, optional): Minimum positive segments per class for macro PR-AUC, its combined score, and the macro component of PW-AUC. Segment tests only. Defaults to all annotated classes.
 - save_matrices (bool): Write intermediate y_true/y_pred matrix CSVs for segment tests. Default is True.
 
 ### search
@@ -944,33 +1064,47 @@ Args:
 ### teacher_targets
 **Function**  
 ```python
-teacher_targets(train_pickle_path: str, checkpoint_path: str, output_path: str, cfg_path: Optional[str] = None, batch_size: int = 256, device: Optional[str] = None) -> None
+teacher_targets(train_pickle_path: str, checkpoint_path: str, output_path: str, cfg_path: Optional[str] = None, batch_size: int = 256, device: Optional[str] = None, classes_path: Optional[str] = None, code_mapping: Optional[dict[str, str]] = None, hard: Optional[float] = None, clip: float = 0.0) -> None
 ```
-Generate soft segment and frame targets from a checkpoint or ensemble.
+Generate segment and frame targets from a checkpoint or ensemble.
 
-The input must be a BriteKit training pickle containing stable segment IDs.
-Stored spectrograms are expanded and passed to the teacher without training
-augmentation. For an ensemble directory, probabilities are averaged across
-all checkpoints. SED frame probabilities are stored when the teachers provide
-them. Calibration and application-level filtering are not applied.
+The input is an indexed training store or a legacy training pickle with stable segment IDs.
+Stored spectrograms must match the teachers' source representation. Linear
+features are converted to dB per teacher when its checkpoint requests it,
+using its power, top_db, and db_power settings, without training augmentation.
+Each checkpoint must cover the store classes. Outputs are selected in store order.
+For an ensemble directory, probabilities are averaged across all checkpoints.
+Targets are written batch by batch into a new indexed store directory.
+Segment arrays use float32; optional SED frame arrays use float16.
+The output directory must not already exist. Calibration and application-level
+filtering are not applied. The manifest reports peak exported scores on labeled
+positives when training labels are supplied.
 
 Args:
-- train_pickle_path (str): Path to the BriteKit training pickle.
+- train_pickle_path (str): Path to an indexed training store or legacy training pickle.
 - checkpoint_path (str): Path to a teacher checkpoint or ensemble directory.
-- output_path (str): Path for the generated teacher-target pickle.
+- output_path (str): New output directory for the indexed teacher-target store.
 - cfg_path (str, optional): Path to YAML configuration overrides.
 - batch_size (int): Number of spectrograms per inference batch.
 - device (str, optional): Inference device, such as cpu, cuda, or mps.
+- classes_path (str, optional): CSV with a Code column matching the training
+  pickle's class set. Select and reorder each teacher's outputs to the
+  training pickle's class order. Teachers may contain additional classes.
+- hard (float, optional): Threshold ensemble probabilities at this value in [0, 1].
+  Omit to retain soft probabilities.
+- clip (float): Zero final segment and frame scores at or below this value.
+- code_mapping (dict, optional): Map checkpoint codes to training codes,
+  for example {"BADO": "BAOW"}. Output codes retain the training names.
 
 ### train
 **Function**  
 ```python
-train(cfg_path: Optional[str] = None, prefix: Optional[str] = None, seed: Optional[int] = None, frame_label_pickle: Optional[str] = None, teacher_targets_pickle: Optional[str] = None)
+train(cfg_path: Optional[str] = None, prefix: Optional[str] = None, seed: Optional[int] = None, frame_labels: Optional[str] = None, teacher_targets: Optional[str] = None)
 ```
 Train a bioacoustic recognition model using the specified configuration.
 
 This command initiates the complete training pipeline for a bioacoustic model.
-It loads training data from the database, configures the model architecture,
+It loads training data from a pickle or indexed store, configures the model architecture,
 and runs the training process with the specified hyperparameters. The training
 includes validation, checkpointing, and progress monitoring.
 
@@ -982,8 +1116,8 @@ Args:
     If not specified, uses default configuration.
 - prefix (str, optional): Prefix to add to checkpoint names.
 - seed (int, optional): Integer seed.
-- frame_label_pickle (str, optional): Path to frame-label pickle for SED training.
-- teacher_targets_pickle (str, optional): Path to soft segment targets for distillation.
+- frame_labels (str, optional): Path to frame-label pickle or indexed store for SED training.
+- teacher_targets (str, optional): Path to teacher-target pickle or indexed store for distillation.
 
 ### tune
 **Function**  
@@ -1039,7 +1173,7 @@ Args:
 ### xeno
 **Function**  
 ```python
-xeno(key: Optional[str] = None, name: str = '', output_dir: str = '', max_downloads: int = 500, ignore_licence: bool = False, scientific_name: bool = False, seen_only: bool = False)
+xeno(key: Optional[str] = None, name: str = '', output_dir: str = '', max_downloads: int = 500, ignore_licence: bool = False, scientific_name: bool = False, seen_only: bool = False, workers: int = 4)
 ```
 Download bird song recordings from Xeno-Canto database.
 
@@ -1054,10 +1188,11 @@ Args:
 - key (str, optional): Xeno-Canto API key for authentication. Can also be set via XCKEY environment variable.
 - name (str): Required species name to search for (common name or scientific name).
 - output_dir (str): Required directory where downloaded recordings will be saved.
-- max_downloads (int): Maximum number of recordings to download. Default is 500.
+- max_downloads (int): Maximum total recordings, including existing valid XC files. Default is 500; zero or negative means unlimited.
 - ignore_licence (bool): If True, ignore license restrictions. By default, excludes BY-NC-ND licensed recordings.
 - scientific_name (bool): If True, treat the name as a scientific name rather than common name.
 - seen_only (bool): If True, only download recordings where the animal was seen (animal-seen=yes).
+- workers (int): Concurrent audio downloads. Default is 4; use 1 for sequential downloads.
 
 ### youtube
 **Function**  
