@@ -50,6 +50,8 @@ The classes used by the commands can also be accessed, and are documented [here]
 ## License
 BriteKit is distributed under the terms of the [MIT](https://spdx.org/licenses/MIT.html) license.
 ## Installation
+On Apple silicon, we recommend macOS 14 or newer and Python 3.11–3.13 for Core ML. BriteKit uses PyAV by default on macOS. To enable TorchCodec on macOS 14 or newer, use PyTorch 2.11.0 and run `python -m pip install "britekit[torchcodec]"`.
+
 It is best to install BriteKit in a virtual environment, such as a [Python venv](https://docs.python.org/3/library/venv.html). Once you have that set up, install the BriteKit package using pip:
 ```console
 pip install britekit
@@ -60,10 +62,10 @@ so later audio is not joined across a gap. TorchCodec 0.17 needs a compatible
 PyTorch (2.11 or later) and shared FFmpeg runtime; when it cannot load, BriteKit
 continues using PyAV. Resampling and channel selection are unchanged.
 
-In Windows environments, you then need to uninstall and reinstall PyTorch:
+For NVIDIA CUDA 12.6 on Windows with Python 3.11–3.13, install the matching PyTorch builds:
 ```
 pip uninstall -y torch torchvision torchaudio
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126
+pip install torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
 ```
 Note that cu126 refers to CUDA 12.6.\
 Once BriteKit is installed, initialize a working environment using the `init` command:

@@ -110,10 +110,9 @@ def _train_cmd(
 
     if platform.system() == "Windows" and not torch.cuda.is_available():
         logging.warning(
-            "CUDA is not available. On Windows, reinstall a CUDA-enabled PyTorch build like this:\n"
-            "  pip uninstall -y torch torchvision torchaudio\n"
-            "  pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cuxxx"
-            "For example, use cu126 for CUDA 12.6."
+            "CUDA is not available. For GPU training, install matching CUDA builds "
+            "of torch, torchvision and torchaudio from the same PyTorch index. "
+            "See https://pytorch.org/get-started/previous-versions/"
         )
 
     train(cfg_path, prefix, seed, frame_labels, teacher_targets)

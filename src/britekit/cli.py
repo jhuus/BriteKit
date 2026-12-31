@@ -98,7 +98,12 @@ warnings.filterwarnings("ignore", message="Found keys that are in the model stat
 @click.version_option(__version__)  # enabled the "britekit --version" command
 def cli():
     """BriteKit CLI tools."""
-    pass
+    from britekit.core.torch_compat import check_torch_versions
+
+    try:
+        check_torch_versions()
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 cli.add_command(_add_cat_cmd)
