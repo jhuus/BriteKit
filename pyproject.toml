@@ -47,8 +47,9 @@ dependencies = [
   "torch>=2.5,<2.11.1",
   # TorchAudio 2.11.1 loads symbols missing from PyTorch 2.11.0.
   "torchaudio>=2.5,<2.11.1",
-  # macOS can use the PyAV decoder without TorchCodec's macOS 14 requirement.
-  "torchcodec>=0.17,<0.18; sys_platform != 'darwin'",
+  # TorchCodec's Mac wheels require native arm64 and macOS 14 (Darwin 23) or newer.
+  # Keep '23' on the left so older pip versions tolerate non-version Linux kernel strings.
+  "torchcodec>=0.17,<0.18; sys_platform != 'darwin' or (platform_machine == 'arm64' and '23' <= platform_release)",
   "torchvision>=0.20,<0.26.1",
 
   "librosa>=0.11,<2.0",

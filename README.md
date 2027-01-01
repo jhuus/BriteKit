@@ -50,17 +50,20 @@ The classes used by the commands can also be accessed, and are documented [here]
 ## License
 BriteKit is distributed under the terms of the [MIT](https://spdx.org/licenses/MIT.html) license.
 ## Installation
-On Apple silicon, we recommend macOS 14 or newer and Python 3.11–3.13 for Core ML. BriteKit uses PyAV by default on macOS. To enable TorchCodec on macOS 14 or newer, use PyTorch 2.11.0 and run `python -m pip install "britekit[torchcodec]"`.
+Install BriteKit in a [virtual environment](https://docs.python.org/3/library/venv.html).
 
-It is best to install BriteKit in a virtual environment, such as a [Python venv](https://docs.python.org/3/library/venv.html). Once you have that set up, install the BriteKit package using pip:
 ```console
 pip install britekit
 ```
-The `Audio` recording loader prefers TorchCodec and retries with PyAV when a recording cannot
-be decoded. PyAV recovery retains only the usable prefix before a damaged packet,
-so later audio is not joined across a gap. TorchCodec 0.17 needs a compatible
-PyTorch (2.11 or later) and shared FFmpeg runtime; when it cannot load, BriteKit
-continues using PyAV. Resampling and channel selection are unchanged.
+
+The standard installation includes TorchCodec on Linux, Windows and Apple silicon Macs
+running macOS 14 or newer with native arm64 Python. For [Core ML](#core-ml-on-apple-silicon),
+we recommend Python 3.11–3.13.
+
+The `Audio` recording loader tries TorchCodec first. TorchCodec 0.17 requires PyTorch 2.11
+or later and shared FFmpeg libraries. If TorchCodec is unavailable or cannot decode a
+recording, BriteKit automatically falls back to PyAV. For damaged recordings, PyAV keeps
+only the audio before the first damaged packet to preserve timestamps.
 
 For NVIDIA CUDA 12.6 on Windows with Python 3.11–3.13, install the matching PyTorch builds:
 ```
