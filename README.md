@@ -19,7 +19,7 @@
 
 - [Spectrograms](#spectrograms)
 - [Backbones and Classifier Heads](#backbones-and-classifier-heads)
-- [Metrics (PR-AUC and ROC-AUC)](#metrics-pr-auc-and-roc-auc)
+- [Metrics](#metrics)
 - [Data Augmentation](#data-augmentation)
 - [Development Environment](#development-environment)
 
@@ -151,7 +151,7 @@ That will reveal the following tables:
 
 There are commands to add or delete database records, e.g. [add-cat](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-add-cat) and [del-cat](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-del-cat) to add or delete a category record. In addition, specifying the `--cat` argument with the [extract-all](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-extract-all) or [extract-by-image](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-extract-by-image) commands will add the required category record if it does not exist. You can plot database spectrograms using [plot-db](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-plot-db), or plot spectrograms for recordings using [plot-rec](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-plot-rec) or [plot-dir](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-plot-dir). Once you have a folder of spectrogram images, you can manually delete or copy some of them. The [extract-by-image](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-extract-by-image) command will then extract only the spectrograms corresponding to the given images. Similarly, the [del-seg](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-del-seg) command will delete segments, and their spectrograms, corresponding to the images in a directory.
 
-It is important to tune spectrogram parameters such as height, width, maximum/minimum frequency and window length for your specific application. This is discussed more in the [tuning](#Tuning) section below, but for now be aware that you can set specific parameters in a YAML file to pass to an extract or plot command. For example:
+It is important to tune spectrogram parameters such as height, width, maximum/minimum frequency and window length for your specific application. This is discussed more in the [tuning](#tuning) section below, but for now be aware that you can set specific parameters in a YAML file to pass to an extract or plot command. For example:
 ```
 audio:
   min_freq: 350
@@ -227,7 +227,7 @@ Per-segment annotations are recommended, and are defined in a CSV file with thes
 | start_time | Where the sound starts, in seconds from the start of the recording.
 | end_time | Where the sound ends, in seconds from the start of the recording.
 
-Use the [analyze](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-analyze) command to analyze the recordings with your model or ensemble. For testing, be sure to specify `--min_score 0`. That way all predictions will be saved, not just those above a particular threshold, which is important when calculating metrics. See [Metrics (PR-AUC and ROC-AUC)](#metrics-pr-auc-and-roc-auc) for more information.
+Run [analyze](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-analyze) with `--min_score 0` to save the full range of scores needed to calculate the [metrics](#metrics). For segment tests, use the same [evaluation segment length](#evaluation-segment-length) for all recognizers.
 
 It's usually best for a test to consist of a single directory of recordings, containing a file called annotations.csv. If that directory is called recordings and you run analyze specifying `--output recordings/labels`, you could generate test reports as follows:
 ```
@@ -235,7 +235,7 @@ britekit rpt-test -a recordings/annotations.csv -l labels -o <output-dir>
 ```
 If your annotations were per-block or per-recording, you would specify the `--granularity block` or `--granularity recording` argument (`--granularity segment` is the default).
 
-For segment tests, add `--min-segments 5` to include only classes with at least five positive segments in macro PR-AUC. Multiple calls of a species in the same segment count once. The summary lists excluded classes and uses the filtered macro score in the combined PR-AUC. Micro scores, per-class reports, ROC-AUC and threshold curves still use their usual class sets. Omit the option to include all annotated classes.
+For segment tests, add `--min-segments 5` to include only classes with at least five positive segments in macro PR-AUC. Multiple calls of a species in the same segment count once. The same filter applies to the macro component of combined PR-AUC and PW-AUC. The summary lists excluded classes. Micro scores, per-class reports, ROC-AUC and threshold curves still use their usual class sets. Omit the option to include all annotated classes.
 
 ### Choosing a confidence threshold
 
@@ -248,7 +248,7 @@ For segment, block and recording tests, `rpt-test` writes `pr_per_threshold_comb
 
 For precision targets of 0.80, 0.85, 0.90 and 0.95, `summary_report.txt` gives the lowest observed threshold meeting the target, combined precision and recall at that threshold, and annotated class coverage. It compares unrounded values and reports `not reached` when no score qualifies. Precision can decrease at higher thresholds, so check the CSV for the specific threshold you plan to use.
 
-This replaces the previous average of two independently maximized micro recalls. Existing individual curves, PR-AUC and PW-AUC are unchanged. For a target that applies to all detections pooled together, use `precision_micro_trained` in the CSV.
+For a target that applies to all detections pooled together, use `precision_micro_trained` in the CSV.
 
 ## Tuning
 Before tuning your model, you need to create a good test, as described in the previous section. Then you can use the [tune](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-tune) command to find optimal settings for a given test. If you are only tuning inference parameters, you can run many iterations very quickly, since no training is needed. To tune training hyperparameters, many training runs are needed, which takes longer. You can also use the [tune](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-tune) command to tune audio and spectrogram settings. In that case, every iteration extracts a new set of spectrograms, which takes even longer.
@@ -261,7 +261,7 @@ Here is a practical approach:
 5. Tune the inference `audio_power` hyperparameter.
 6. Perform a second tuning pass, starting at step 2 above.
 
-This usually leads to a substantial improvement in scores (see [Metrics (PR-AUC and ROC-AUC)](#metrics-pr-auc-and-roc-auc). If you are using a SED classifier head, it is also worth tuning `segment_len` and `overlap`.
+See [Metrics](#metrics) for guidance on comparing runs. If you are using a SED classifier head, it is also worth tuning `segment_len` and `overlap`.
 
 To run the [tune](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-tune) command, you would typically use a config YAML file as described earlier, plus a special tuning YAML file, as in this example:
 ```
@@ -289,7 +289,7 @@ As an example, to find the best `spec_width` value, we could type a command like
 ```
 britekit tune -c yaml/my_train.yml -p yaml/my_tune.yml -a my_test/annotations.csv -o output/tune-spec-width --runs 5 --extract
 ```
-This will perform an extract before each trial, and use the average score from 5 training runs in each case. Scores will be based on the given test, using macro-averaged ROC-AUC, although this can be changed with the `--metric` argument.
+This will perform an extract before each trial, and use the average score from 5 training runs in each case. By default, `tune` uses micro-averaged ROC-AUC. To optimize combined PR-AUC, add `--metric combo_pr`.
 
 ## Ensembling
 Combining multiple checkpoints in an ensemble is a quick and easy way to improve classifier results. This can be especially powerful when different model architectures are used, but even with the same model type and training protocol, ensembling almost always improves results.
@@ -335,22 +335,65 @@ Image classifiers are constructed as layers, which are grouped into a "backbone"
 
 The backbone outputs a feature map, which has time in the horizontal dimension and features in the vertical dimension. Compared to the input spectrogram, the time dimension is coarser, and frequencies are replaced with features. Typically a spectrogram has 64 to 128 samples per second, while the backbone output has only 4. MLP heads use matrix multiplication to process the whole feature map at once. SED heads process the input frames as a time series, and output a score for each frame. For example, with 3-second spectrograms and 4 frames per second, an MLP head outputs 1 score and a SED head outputs 12. The BriteKit Predictor class therefore returns two values: a score array and a frame map. The frame map is null when MLP heads are used, and it contains individual frame scores for SED heads.
 
-## Metrics (PR-AUC and ROC-AUC)
-In the context of a bioacoustic recognizer with a given score threshold, precision is the proportion of predictions that are correct. Recall is the proportion of actual sounds that are detected. For example, suppose a recording has 100 segments containing American Crow sounds, and suppose a recognizer flags 80 segments as containing American Crow. If 60 of those flagged segments actually contain crow sounds, precision is 75% (60/80). And since 60 of the 100 actual crow segments were detected, recall is 60% (60/100). Note that raising the threshold typically increases precision but decreases recall, meaning fewer false alarms but more missed detections.
+<a id="metrics-pr-auc-and-roc-auc"></a>
 
-Using metrics that depend on a threshold causes problems though. For example, when comparing two models at a threshold, if one has higher recall but lower precision, how do you decide which is better? Therefore it's better to use threshold-independent metrics, the most popular of which are PR-AUC and ROC-AUC.
+## Metrics
 
-PR-AUC is the area under the precision-recall curve, as in this example:
+When comparing bird sound recognizers, we recommend **PW-AUC(3)** because it gives more weight to gains in recall at high precision. For a more intuitive summary, report **recall at 85% combined precision**. You can find both in `summary_report.txt` from `britekit rpt-test`.
 
-![](images/PR-AUC.png)
+### Why precision matters for rare species
 
-Conceptually, the precision and recall are calculated at each threshold, the curve is constructed and then the area is computed. In practice a different algorithm is used, but it results in the same value.
+Suppose only 50 of 10,000 audio segments contain American Crow calls. **Recall** is the fraction of those 50 segments a recognizer finds. Two recognizers each find 40, so both have 80% recall.
 
-ROC-AUC is the area under the receiver operating charactistic curve. Like the PR curve, it uses recall on one axis, but it replaces precision with 1 - FPR, like this:
+| Recognizer | True positives | False positives | Precision | Specificity |
+|---|---:|---:|---:|---:|
+| A | 40 | 60 | 40.0% | 99.4% |
+| B | 40 | 30 | 57.1% | 99.7% |
 
-![](images/ROC-AUC.png)
+**Precision** is the fraction of detections that are correct. **Specificity** is the fraction of the 9,950 segments without crow calls that the recognizer correctly rejects. Halving the false positives raises precision by 17.1 percentage points (from 40/100 to 40/70), but specificity rises by just 0.3 percentage points.
 
-Both PR-AUC and ROC-AUC can be calculated using macro-averaging or micro-averaging. Macro-averaging gives all classes equal weight, while micro-averaging aggregates predictions across all classes, making it more sensitive to classes with more annotations or more false positives. ROC-AUC has the nice property that it equals the probability that a randomly selected positive example will be scored higher than a randomly selected negative example. Also, ROC-AUC has lower variance than PR-AUC. So for initial tuning, it is usually best to use ROC-AUC. However, PR-AUC is more sensitive to high-scoring false positives, and tuning it can help to reduce those. Also, users generally care more about precision and recall than about the relative ranking of randomly selected examples, so once ROC-AUC is showing good results it's best to focus on PR-AUC.
+### PR-AUC and ROC-AUC
+
+Lowering the confidence threshold can increase both true and false positives. As the threshold drops from 1 to 0, recall usually starts near zero and rises to 100%. Both plots below use recall on the horizontal axis, so the area under each curve (AUC) measures the average value on the vertical axis over the full range of recall.
+
+![Precision plotted against recall](images/PR-AUC.png)
+
+**PR-AUC**, the area under the precision-recall curve, measures average precision across recall values. BriteKit uses [average precision (AP)](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.average_precision_score.html), which weights precision at each threshold by the gain in recall. Joining the points with straight lines (trapezoidal integration) can give a different result.
+
+![Specificity plotted against recall](images/ROC-AUC.png)
+
+**ROC-AUC** (also called AUROC) measures average specificity over the same range of recall. A conventional receiver operating characteristic (ROC) curve plots recall against the false positive rate (FPR), the fraction of negative segments incorrectly flagged. Plotting specificity (1 − FPR) against recall preserves the area under the curve.
+
+If the improvement in the crow example holds across a range of recall values, PR-AUC can increase substantially while ROC-AUC barely changes. That's why we prefer PR-AUC when most segments are negative for any given species.
+
+### Combining scores across species
+
+**Macro PR-AUC** averages AP across annotated species, giving each species equal weight. This is also called class-wise mean average precision (cmAP). It measures how well the recognizer ranks detections within each species. False positives for species absent from the annotations have no effect. A false detection for one species can also score higher than a correct detection for another without hurting either species' AP.
+
+**Micro PR-AUC** pools scores and annotations before calculating AP. It rewards correct ranking both within and across species, which matters when all species share one confidence threshold. Common species generally have more influence on this score.
+
+**Combined PR-AUC** is the arithmetic mean of macro PR-AUC over annotated species and micro PR-AUC over all species in the prediction files (called *trained classes* in the report). This accounts for false positives for unannotated species while limiting the influence of common species.
+
+### Precision-weighted AUC
+
+A gain in recall may be of little practical use if most of the additional detections are false alarms. To calculate **PW-AUC(γ)**, BriteKit multiplies each gain in recall by precision raised to the power γ. It sums these contributions separately for each species and for the pooled predictions, then averages the macro and micro scores as above.
+
+With γ = 1, the result is combined PR-AUC. BriteKit also reports **PW-AUC(2)** and **PW-AUC(3)**. With γ = 3, the same gain in recall contributes 64 times as much at 80% precision as at 20% precision.
+
+### Recall at a target precision
+
+At each confidence threshold, BriteKit averages macro and micro precision, and separately averages macro and micro recall. In `summary_report.txt`, the entry for `Precision >= 0.85` gives the highest combined recall achievable at or above 85% combined precision. In our tests, this measure tracked PW-AUC closely across different inference settings.
+
+Combined precision of 85% does not necessarily mean that 85% of all detections are correct. **Micro precision** over all trained classes measures that fraction. See [Choosing a confidence threshold](#choosing-a-confidence-threshold) for the report columns and available targets.
+
+### Evaluation segment length
+
+Choose a segment length that reflects how precisely you need to locate sounds in time. Shorter segments make scores more sensitive to timing errors. Longer segments can group several calls of the same species into a single positive example.
+
+For a fair comparison, use the same fixed-length, non-overlapping segments for all recognizers. Scores can depend on how segment boundaries line up with a model's input windows. If you're comparing different window lengths or overlaps, try a second evaluation segment length to see whether the ranking holds.
+
+For models with frame-level scores, use `--seg <seconds>` with `britekit analyze` to set the evaluation segment length and `--min_score 0` to save all scores. `rpt-test` reads the segment length from the prediction files.
+
 ## Data Augmentation
 Data augmentation reduces overfitting by artificially expanding the training dataset. During training, BriteKit randomly transforms spectrograms, so the model sees different variations of the same training samples across epochs. This helps the model generalize to real-world recordings.
 
