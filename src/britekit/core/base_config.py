@@ -245,8 +245,9 @@ class InferenceConfig:
     block_size: int = 200
     # Block size when OpenVINO is used (do not change after creating onnx files)
     openvino_block_size: int = 100
-    # Opt in to Core ML scoring on Apple Silicon with companion packages.
-    coreml: bool = False
+    # None automatically uses Core ML on supported Apple silicon Macs with matching
+    # packages. True requires Core ML. False disables it.
+    coreml: Optional[bool] = None
     # Core ML compute units (all or cpu_and_gpu).
     coreml_compute_units: str = "all"
     # Maximum clips per prediction, bounded by the exported package.
@@ -255,6 +256,13 @@ class InferenceConfig:
     # If specified, analyze command calls get_overlapping_scores instead of
     # get_recording_scores and passes this array.
     initial_offsets: Optional[list] = None
+
+    def __post_init__(self) -> None:
+        from britekit.models.coreml import is_supported
+
+        # Keep the boolean default for callers on platforms without Core ML.
+        if self.coreml is None and not is_supported():
+            self.coreml = False
 
 
 @dataclass

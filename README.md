@@ -57,8 +57,9 @@ pip install britekit
 ```
 
 The standard installation includes TorchCodec on Linux, Windows and Apple silicon Macs
-running macOS 14 or newer with native arm64 Python. For [Core ML](#core-ml-on-apple-silicon),
-we recommend Python 3.11–3.13.
+running macOS 14 or newer with native arm64 Python. On those Macs, pip also installs
+`coremltools` for [Core ML scoring](#core-ml-on-apple-silicon) with Python 3.11–3.13.
+With Python 3.14, the standard installation uses PyTorch on MPS.
 
 The `Audio` recording loader tries TorchCodec first. TorchCodec 0.17 requires PyTorch 2.11
 or later and shared FFmpeg libraries. If TorchCodec is unavailable or cannot decode a
@@ -96,31 +97,51 @@ cfg.train.model_type = "effnet.4"
 ```
 ## Core ML on Apple Silicon
 
-Core ML scoring is experimental and disabled by default. It requires an Apple Silicon Mac running macOS 14 or later and a native arm64 Python environment. From a BriteKit checkout, install the optional dependency and export the models once.
+BriteKit uses Core ML by default on Apple silicon when the device is `mps` and every
+selected checkpoint has a matching Core ML package. Use macOS 14 or newer and native
+arm64 Python 3.11–3.13. No YAML override is needed.
+
+If your models already include `.mlpackage` directories, you can run `britekit analyze`
+directly. Otherwise, export your checkpoints once, then analyze a recording.
 
 ```sh
-python -m pip install -e '.[coreml]'
 britekit ckpt-coreml -i data/ckpt
+britekit analyze -i recording.wav
 ```
 
-Keep each generated `.mlpackage` beside its matching `.ckpt`. For HawkEars installations using the low-band classifier, also run `britekit ckpt-coreml -i data/ckpt-low-band`. Use the actual model directories if they differ. Export again after replacing checkpoints. Exporting again replaces packages of the same name.
+Keep each `.mlpackage` beside its matching `.ckpt`. If you use a different model directory,
+pass it to `ckpt-coreml -i` and `analyze --ckpt`. For HawkEars low-band checkpoints,
+use `britekit ckpt-coreml -i data/ckpt-low-band`. Re-export after replacing checkpoints.
+This overwrites packages of the same name.
 
-Save the following as `coreml.yaml` and run `britekit analyze -c coreml.yaml -i recording.wav`, or merge the settings into the YAML used by HawkEars.
+Look for `Using Core ML` in the log. If BriteKit cannot load Core ML Tools or a matching
+package for every selected checkpoint, it uses PyTorch on MPS for the whole ensemble.
+You can still score new checkpoints before exporting them. CPU and CUDA inference
+are unchanged.
+
+To use PyTorch on MPS, save the following as `pytorch.yaml` and run
+`britekit analyze -c pytorch.yaml -i recording.wav`.
 
 ```yaml
 infer:
-  coreml: true
-  coreml_compute_units: all
-  coreml_block_size: 16
+  coreml: false
 ```
 
-The default export accepts 1–16 clips, including short final batches. Use `--batch-size` to change the export limit. The runtime block size can be smaller. The exporter reads each checkpoint's window duration unless you pass a YAML file with `audio.spec_duration` or specify `--duration` explicitly. Use the same window at inference. Core ML runs the forward pass. BriteKit still prepares audio, applies calibration and combines models. Embeddings use PyTorch.
+Set `infer.coreml` to `true` to require Core ML and report an error if it cannot load.
+Omit the setting or use `null` to restore automatic selection.
 
-Use `cpu_and_gpu` to exclude the Neural Engine. CPU-only Core ML is unavailable because a native crash was reported. If a package is missing or stale, re-export it or set `infer.coreml: false` to return to the normal backend. For precision comparisons, re-export with `--precision fp32` instead of the default FP16.
+Core ML runs the model forward pass. BriteKit prepares audio, applies calibration
+and combines scores. Embeddings use PyTorch.
 
-### Beta validation
-
-On a Mac, run `python -m pytest -q tests/test_coreml.py` with the optional dependency installed. The native test compares both segment and frame scores against PyTorch. Compare the same short and long recordings with Core ML disabled and enabled, using one model and the complete ensemble. Check low-band detections, label timing, threshold changes, repeated-run stability and memory use. Measure steady-state time separately from the first compilation. Confirm that the log shows Core ML before comparing performance.
+- The default export accepts 1–16 clips. Set `infer.coreml_block_size` (default 16)
+  no higher than the export limit set by `--batch-size`.
+- The inference window must match the export. The exporter uses the checkpoint's
+  duration unless you supply `audio.spec_duration` in YAML or pass `--duration`.
+- `infer.coreml_compute_units` defaults to `all`. Use `cpu_and_gpu` to exclude the
+  Neural Engine. CPU-only Core ML is unsupported.
+- Exports use FP16 by default. Use `--precision fp32` for precision comparisons.
+- To export on another platform that supports Core ML Tools, install the extra with
+  `python -m pip install 'britekit[coreml]'`.
 
 ## Downloading Recordings
 The [inat](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-inat), [xeno](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-xeno) and [youtube](https://github.com/jhuus/BriteKit/blob/master/command-reference.md#britekit-youtube) commands make it easy to download recordings from Xeno-Canto, iNaturalist and YouTube. For iNaturalist it is important to provide the scientific name. For example, to download recordings of the American Green Frog (lithobates clamitans), type:

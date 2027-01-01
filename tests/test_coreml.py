@@ -14,8 +14,24 @@ from britekit.core.predictor import Predictor
 from britekit.models import coreml
 
 
+@pytest.mark.parametrize(
+    "system,machine,version,expected",
+    [
+        ("darwin", "arm64", "14.0", None),
+        ("darwin", "arm64", "13.6", False),
+        ("darwin", "x86_64", "14.0", False),
+        ("darwin", "arm64", "", False),
+        ("linux", "arm64", "", False),
+    ],
+)
+def test_platform_default(monkeypatch, system, machine, version, expected):
+    monkeypatch.setattr(coreml, "sys", SimpleNamespace(platform=system))
+    monkeypatch.setattr(coreml.platform, "machine", lambda: machine)
+    monkeypatch.setattr(coreml.platform, "mac_ver", lambda: (version, (), machine))
+    assert BaseConfig().infer.coreml is expected
+
+
 def test_export_cli(tmp_path):
-    assert not BaseConfig().infer.coreml
     for name in ["b.ckpt", "a.ckpt", "skip.onnx"]:
         (tmp_path / name).touch()
     with patch.object(coreml, "export_package") as export:
@@ -45,8 +61,8 @@ def package(tmp_path, monkeypatch):
     checkpoint = tmp_path / "test.ckpt"
     checkpoint.write_bytes(b"model")
     checkpoint.with_suffix(".mlpackage").mkdir()
+    monkeypatch.setattr(coreml, "is_supported", lambda: True)
     cfg = BaseConfig()
-    cfg.infer.coreml = True
     cfg.infer.coreml_block_size = 2
     cfg.audio.spec_duration = 3
     cfg.train.sed_fps = 4
@@ -63,7 +79,6 @@ def package(tmp_path, monkeypatch):
     tools = Mock()
     tools.models.MLModel.return_value = runtime
     monkeypatch.setattr(coreml, "_tools", lambda: tools)
-    monkeypatch.setattr(coreml, "_supported", lambda: True)
     return checkpoint, model, cfg, tools
 
 
@@ -173,10 +188,10 @@ def test_package_export_and_native_parity_on_mac(tmp_path):
         bounds = description.input[0].type.multiArrayType.shapeRange.sizeRanges[0]
         assert (bounds.lowerBound, bounds.upperBound) == (1, 2)
         assert package.user_defined_metadata["britekit.sha256"] == coreml._digest(path)
-        if not coreml._supported():
+        if not coreml.is_supported():
             return
-        cfg.infer.coreml = True
         p = Predictor(str(path), cfg=cfg)
+        assert p.cfg.infer.coreml is True
         x = torch.rand(3, 1, 64, 96)
         expected = model.predict(x, "cpu")
         actual = p._coreml_models[0].predict(x)
@@ -184,12 +199,11 @@ def test_package_export_and_native_parity_on_mac(tmp_path):
             np.testing.assert_allclose(result, reference, rtol=1e-3, atol=1e-4)
 
 
-def test_predictor_loads_only_selected_packages(package, monkeypatch):
+@pytest.fixture
+def predictor_package(package, monkeypatch):
     from britekit.core.util import cfg_to_pure
 
     checkpoint, model, cfg, tools = package
-    (checkpoint.parent / "z-unused.ckpt").touch()
-    cfg.infer.max_models = 1
     model.training_cfg = cfg_to_pure(cfg)
     model.train_class_codes = ["A", "B"]
     model.train_class_alt_names = ["A", "B"]
@@ -206,10 +220,76 @@ def test_predictor_loads_only_selected_packages(package, monkeypatch):
         "out0": np.zeros((1, 2), np.float32),
         "out1": np.zeros((1, 2, 12), np.float32),
     }
-    p = Predictor(str(checkpoint.parent), device="cpu", cfg=cfg)
+    return checkpoint, model, cfg, tools
+
+
+@pytest.mark.parametrize(
+    "device, setting", [("mps", None), ("mps:0", None), ("cpu", True)]
+)
+def test_predictor_loads_only_selected_packages(predictor_package, device, setting):
+    checkpoint, _, cfg, tools = predictor_package
+    (checkpoint.parent / "z-unused.ckpt").touch()
+    cfg.infer.max_models = 1
+    if setting is not None:
+        cfg.infer.coreml = setting
+    p = Predictor(str(checkpoint.parent), device=device, cfg=cfg)
+    assert p.cfg.infer.coreml is True
+    assert cfg.infer.coreml is setting
     assert p.model_paths == [str(checkpoint)]
     scores, _ = p.get_block_scores(np.zeros((1, 1, 128, 480), np.float32))
     np.testing.assert_array_equal(scores, [[0.5, 0.5]])
     tools.models.MLModel.assert_called_once_with(
         str(checkpoint.with_suffix(".mlpackage")), compute_units=tools.ComputeUnit.ALL
     )
+
+
+@pytest.mark.parametrize("device", ["cuda", "cpu:0", "mps"])
+def test_non_mps_and_explicit_opt_out_use_torch(predictor_package, device):
+    checkpoint, _, cfg, tools = predictor_package
+    if device == "mps":
+        cfg.infer.coreml = False
+    p = Predictor(str(checkpoint), device=device, cfg=cfg)
+    assert p.cfg.infer.coreml is False
+    assert p._coreml_models is None
+    tools.models.MLModel.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "problem", ["platform", "tools", "missing", "stale", "load", "compile"]
+)
+def test_auto_falls_back_for_entire_ensemble_but_true_requires_coreml(
+    predictor_package, monkeypatch, problem
+):
+    checkpoint, model, cfg, tools = predictor_package
+    if problem == "platform":
+        monkeypatch.setattr(coreml, "is_supported", lambda: False)
+    elif problem == "tools":
+        monkeypatch.setattr(coreml, "_tools", Mock(side_effect=ImportError))
+    elif problem == "missing":
+        (checkpoint.parent / "z-missing.ckpt").touch()
+    elif problem == "stale":
+        checkpoint.write_bytes(b"changed")
+    elif problem == "load":
+        tools.models.MLModel.side_effect = RuntimeError("Cannot load")
+    else:
+        tools.models.MLModel.return_value.get_compiled_model_path.side_effect = (
+            RuntimeError("Cannot compile")
+        )
+
+    p = Predictor(str(checkpoint.parent), device="mps", cfg=cfg)
+    assert p.cfg.infer.coreml is False
+    assert cfg.infer.coreml is None
+    assert p._coreml_models is None
+    model.predict = Mock(return_value=(np.zeros((1, 2)), None))
+    p.get_block_scores(np.zeros((1, 1, 128, 480), np.float32))
+    assert model.predict.call_count == len(p.models)
+    cfg.infer.coreml = True
+    with pytest.raises(InferenceError):
+        Predictor(str(checkpoint.parent), device="mps", cfg=cfg)
+
+
+def test_auto_does_not_hide_invalid_settings(predictor_package):
+    checkpoint, _, cfg, _ = predictor_package
+    cfg.infer.coreml_compute_units = "bad"
+    with pytest.raises(InferenceError, match="compute_units"):
+        Predictor(str(checkpoint), device="mps", cfg=cfg)

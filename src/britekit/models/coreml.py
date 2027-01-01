@@ -1,13 +1,15 @@
-"""Optional Core ML export and prediction. Import coremltools only on request."""
+"""Core ML export and prediction. Import coremltools only when needed."""
 
 from hashlib import file_digest
 from pathlib import Path
 import platform
 import sys
 
-import numpy as np
-
 from britekit.core.exceptions import InferenceError, ModelError
+
+
+class CoreMLUnavailable(InferenceError):
+    """The platform or a model package cannot be used for Core ML scoring."""
 
 
 def _tools():
@@ -27,6 +29,7 @@ def _digest(path):
 
 def export_package(checkpoint, cfg, batch_size, precision, duration=None):
     """Trace raw logits with the same audio settings as Predictor."""
+    import numpy as np
     import torch
     from britekit.models.export_util import fold_scaled_std_convs
     from britekit.models.model_loader import load_from_checkpoint
@@ -86,20 +89,19 @@ def export_package(checkpoint, cfg, batch_size, precision, duration=None):
     package.save(str(Path(checkpoint).with_suffix(".mlpackage")))
 
 
-def _supported():
-    return (
-        sys.platform == "darwin"
-        and platform.machine() == "arm64"
-        and int(platform.mac_ver()[0].split(".")[0]) >= 14
-    )
+def is_supported() -> bool:
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    major = platform.mac_ver()[0].split(".")[0]
+    return major.isdigit() and int(major) >= 14
 
 
 class CoreMLModel:
     """One compiled package per Predictor and checkpoint, with raw logit outputs."""
 
     def __init__(self, checkpoint, model, cfg):
-        if not _supported():
-            raise InferenceError(
+        if not is_supported():
+            raise CoreMLUnavailable(
                 "Core ML prediction requires Apple Silicon and macOS 14 or later"
             )
         units = cfg.infer.coreml_compute_units
@@ -118,7 +120,7 @@ class CoreMLModel:
             raise InferenceError("infer.coreml_block_size must be positive")
         path = Path(checkpoint).with_suffix(".mlpackage")
         if not path.is_dir():
-            raise InferenceError(
+            raise CoreMLUnavailable(
                 f"Missing {path}. Run britekit ckpt-coreml or disable infer.coreml."
             )
         try:
@@ -126,6 +128,8 @@ class CoreMLModel:
             self.runtime = ct.models.MLModel(
                 str(path), compute_units=getattr(ct.ComputeUnit, units.upper())
             )
+            # MLModel can return a metadata-only object after a compilation failure.
+            self.runtime.get_compiled_model_path()
             metadata = self.runtime.user_defined_metadata
             if (
                 metadata.get("britekit.sha256") != _digest(checkpoint)
@@ -133,15 +137,16 @@ class CoreMLModel:
                 != cfg.audio.spec_duration
                 or self.block_size > int(metadata.get("britekit.batch", 0))
             ):
-                raise InferenceError(
+                raise CoreMLUnavailable(
                     f"{path} does not match the checkpoint, duration or batch limit. Re-export with britekit ckpt-coreml."
                 )
         except InferenceError:
             raise
         except Exception as exc:
-            raise InferenceError(f"Cannot load {path}: {exc}") from exc
+            raise CoreMLUnavailable(f"Cannot load {path}: {exc}") from exc
 
     def predict(self, specs):
+        import numpy as np
         import torch
 
         if torch.is_tensor(specs):
@@ -162,6 +167,7 @@ class CoreMLModel:
         return np.concatenate(segments), np.concatenate(frames) if frames else None
 
     def _scores(self, outputs, name, shape):
+        import numpy as np
         from scipy.special import expit, softmax
 
         if name not in outputs or outputs[name].shape != shape:

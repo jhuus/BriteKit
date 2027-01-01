@@ -1,4 +1,4 @@
-"""Check which decoders a standard BriteKit installation requests."""
+"""Check which audio and inference dependencies a standard installation requests."""
 
 import tomllib
 from pathlib import Path
@@ -8,17 +8,20 @@ from packaging.requirements import Requirement
 
 
 @pytest.mark.parametrize(
-    "system, machine, release, expect_torchcodec",
+    "system, machine, release, expect_torchcodec, expect_coreml",
     [
-        ("darwin", "arm64", "22.6.0", False),  # macOS 13
-        ("darwin", "arm64", "23.0.0", True),  # macOS 14
-        ("darwin", "arm64", "24.1.0", True),
-        ("darwin", "x86_64", "23.0.0", False),
-        ("linux", "x86_64", "6.8.0-45-generic", True),
-        ("win32", "AMD64", "10", True),
+        ("darwin", "arm64", "22.6.0", False, False),  # macOS 13
+        ("darwin", "arm64", "23.0.0", True, True),  # macOS 14
+        ("darwin", "arm64", "24.1.0", True, True),
+        ("darwin", "x86_64", "23.0.0", False, False),
+        ("linux", "x86_64", "6.8.0-45-generic", True, False),
+        ("win32", "AMD64", "10", True, False),
     ],
 )
-def test_default_audio_dependencies(system, machine, release, expect_torchcodec):
+@pytest.mark.parametrize("python_version", ["3.11", "3.13", "3.14"])
+def test_default_audio_dependencies(
+    system, machine, release, expect_torchcodec, expect_coreml, python_version
+):
     project = Path(__file__).resolve().parents[1] / "pyproject.toml"
     with project.open("rb") as stream:
         dependencies = tomllib.load(stream)["project"]["dependencies"]
@@ -26,6 +29,7 @@ def test_default_audio_dependencies(system, machine, release, expect_torchcodec)
         "sys_platform": system,
         "platform_machine": machine,
         "platform_release": release,
+        "python_version": python_version,
     }
     installed = {
         req.name
@@ -34,3 +38,4 @@ def test_default_audio_dependencies(system, machine, release, expect_torchcodec)
     }
     assert "av" in installed
     assert ("torchcodec" in installed) == expect_torchcodec
+    assert ("coremltools" in installed) == (expect_coreml and python_version != "3.14")

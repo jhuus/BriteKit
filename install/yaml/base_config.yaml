@@ -27,6 +27,9 @@ infer: !!python/object:britekit.core.base_config.Inference
   autocast: true
   block_size: 200
   confirmed_if_seconds: 8.0
+  coreml: null
+  coreml_block_size: 16
+  coreml_compute_units: all
   label_field: codes
   lower_min_factor: 0.6
   lower_min_if_confirmed: true

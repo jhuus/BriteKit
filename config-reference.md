@@ -124,7 +124,7 @@
 | `label_field` | `str` | 'codes' | "names", "codes", "alt_names" or "alt_codes" |
 | `block_size` | `int` | 200 | Do this many spectrograms at a time to avoid running out of GPU memory |
 | `openvino_block_size` | `int` | 100 | Block size when OpenVINO is used (do not change after creating onnx files) |
-| `coreml` | `bool` | False | Opt in to Core ML scoring on Apple Silicon with companion packages. |
+| `coreml` | `Union[bool, NoneType]` | None | None automatically uses Core ML on supported Apple silicon Macs with matching packages. True requires Core ML. False disables it. |
 | `coreml_compute_units` | `str` | 'all' | Core ML compute units (all or cpu_and_gpu). |
 | `coreml_block_size` | `int` | 16 | Maximum clips per prediction, bounded by the exported package. |
 | `initial_offsets` | `Union[list, NoneType]` | None | If specified, analyze command calls get_overlapping_scores instead of get_recording_scores and passes this array. |

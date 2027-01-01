@@ -173,14 +173,27 @@ class Predictor(ScoreLabeler):
                     "No ckpt file found (needed to provide metadata for onnx files)."
                 )
 
-        if self.cfg.infer.coreml:
-            from britekit.models.coreml import CoreMLModel
+        auto_coreml = (
+            self.cfg.infer.coreml is None and str(self.device).split(":")[0] == "mps"
+        )
+        if self.cfg.infer.coreml or auto_coreml:
+            from britekit.models.coreml import CoreMLModel, CoreMLUnavailable
 
-            self._coreml_models = [
-                CoreMLModel(path, model, self.cfg)
-                for path, model in zip(self.model_paths, self.models, strict=True)
-            ]
-            logging.info("Using Core ML for %d model(s)", len(self.models))
+            try:
+                self._coreml_models = [
+                    CoreMLModel(path, model, self.cfg)
+                    for path, model in zip(self.model_paths, self.models, strict=True)
+                ]
+            except CoreMLUnavailable as exc:
+                if not auto_coreml:
+                    raise
+                logging.info("Using PyTorch on MPS. %s", exc)
+            else:
+                logging.info("Using Core ML for %d model(s)", len(self.models))
+        else:
+            backend = "OpenVINO" if self.ov else str(self.device).upper()
+            logging.info("Using %s for inference", backend)
+        self.cfg.infer.coreml = self._coreml_models is not None
 
         # Create dicts so we can get name given code, alt_name or alt_code
         assert self.class_names is not None
