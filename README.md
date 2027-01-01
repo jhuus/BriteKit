@@ -326,7 +326,10 @@ By default, spectrograms use a magnitude scale. Squaring the magnitudes gives a 
 
 ![](images/amplitude_scales.png)
 
-Compared to the magnitude scale, the power scale reduces most values, which makes spectrograms look much fainter. The decibel scale increases most values, so spectrograms look very bright and quiet sounds become visible. Taking the square root of the magnitude gives a result between the magnitude and decibel scales. In BriteKit this can be achieved by tuning the audio_power parameter, where a value of 0.5 will yield a square root as shown above. In practice, a magnitude scale with a tuned audio_power usually works best.
+Compared to the magnitude scale, the power scale reduces most values, which makes spectrograms look much fainter. The decibel scale increases most values, so spectrograms look very bright and quiet sounds become visible. Taking the square root of the magnitude gives a result between the magnitude and decibel scales. In BriteKit this can be achieved by tuning the audio_power parameter, where a value of 0.5 will yield a square root as shown above.
+
+For new models, we recommend setting `convert_to_db: true` and leaving `decibels: false` in the `audio` section of your YAML configuration. This makes the decibel scale compatible with BriteKit's [data augmentation](#data-augmentation). During training, BriteKit applies augmentations such as mixing spectrograms and adding noise on the linear magnitude or power scale, then converts the result to decibels and normalizes it. At inference time, BriteKit applies the same conversion using the settings saved in the model checkpoint.
+
 ## Backbones and Classifier Heads
 Image classifiers are constructed as layers, which are grouped into a "backbone" and a "classifier head". Most of the layers form the backbone, with just the last few forming the classifier head. The backbone converts the input to a simplified representation that can then be classified by the head. Traditionally, image classifier heads used a design called MLP or multi-layer perceptron, named after the [very first neural network](https://bpb-us-e2.wpmucdn.com/websites.umass.edu/dist/a/27637/files/2016/03/rosenblatt-1957.pdf). For spectrogram classification, [SED (sound event detection) heads](https://arxiv.org/abs/1903.00765) have proven to be effective.
 
