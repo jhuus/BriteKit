@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 
 # Defer some imports to improve initialization performance.
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 from pathlib import Path
-import threading
 from typing import Any, Mapping, Optional
 
 from britekit.core.config_loader import get_config
 from britekit.core.exceptions import InferenceError
 from britekit.core.predictor import Predictor
 from britekit.core import util
+
+
+def _audacity_time(seconds: float) -> str:
+    """Keep the familiar two decimals when they preserve the exact boundary."""
+    short = f"{seconds:.2f}"
+    return short if float(short) == seconds else str(seconds)
 
 
 class Analyzer:
@@ -156,13 +162,9 @@ class Analyzer:
                         continue
 
                     for label in labels[name]:
-                        end = f"{label.end_time:.2f}"
-                        if float(end) != label.end_time:
-                            end = str(label.end_time)
-                        text = (
-                            f"{label.start_time:.2f}\t{end}\t{name};{label.score:.3f}\n"
-                        )
-                        out_file.write(text)
+                        start = _audacity_time(label.start_time)
+                        end = _audacity_time(label.end_time)
+                        out_file.write(f"{start}\t{end}\t{name};{label.score:.3f}\n")
         except (IOError, OSError) as e:
             raise InferenceError(
                 f"Failed to write Audacity labels to {file_path}: {str(e)}"
@@ -218,26 +220,23 @@ class Analyzer:
                 )
             else:
                 recordings_per_thread = self._split_list(recording_paths, num_threads)
-                threads = []
-                for i in range(num_threads):
-                    thread = threading.Thread(
-                        target=self._process_recordings,
-                        args=(
-                            recordings_per_thread[i],
+                with ThreadPoolExecutor(max_workers=num_threads) as pool:
+                    futures = [
+                        pool.submit(
+                            self._process_recordings,
+                            paths,
                             output_path,
                             rtype,
                             start_seconds,
-                            i + 1,
+                            thread_num,
                             show,
                             advance,
-                        ),
-                    )
-                    thread.start()
-                    threads.append(thread)
-
-                for thread in threads:
-                    # thread exceptions should be handled in caller
-                    thread.join()
+                        )
+                        for thread_num, paths in enumerate(recordings_per_thread, 1)
+                    ]
+                    # Surface worker failures before publishing a combined CSV.
+                    for future in futures:
+                        future.result()
 
         if rtype in {"csv", "both"}:
             file_path = os.path.join(output_path, "scores.csv")

@@ -14,7 +14,11 @@ def frame_count(duration: float, frame_rate: float) -> int:
         raise InferenceError(f"Invalid fps value: {frame_rate}")
     if not math.isfinite(duration) or duration < 0:
         raise InferenceError(f"Invalid recording duration: {duration}")
-    return round(duration * frame_rate)
+    frames = duration * frame_rate
+    # A true half-frame time can multiply back to just above or below the tie.
+    # Compare in seconds so a genuinely earlier or later sample stays distinct.
+    half = math.floor(frames) + 0.5
+    return round(half if half / frame_rate == duration else frames)
 
 
 def pool_frames(

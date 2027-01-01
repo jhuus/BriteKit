@@ -4,8 +4,72 @@
 from functools import cmp_to_key
 import logging
 import math
+from pathlib import Path
 
 from britekit.core import util
+
+
+def segment_index(start: float, step: float) -> int:
+    """Floor a time to its bin, accounting for rounding at shared boundaries."""
+    position = start / step
+    nearest = round(position)
+    return (
+        nearest
+        if math.isclose(position, nearest, rel_tol=1e-12)
+        else math.floor(position)
+    )
+
+
+def _inference_grid(label_dir) -> tuple[float | None, bool]:
+    """Read the window length hint and whether all scores were exported."""
+    import yaml
+
+    path = Path(label_dir) / "manifest.yaml"
+    if path.is_file():
+        try:
+            manifest = yaml.safe_load(path.read_text())
+            inference = manifest.get("inference", {})
+            length = inference.get("segment_len")
+            if length is None:
+                length = manifest.get("audio", {}).get("spec_duration")
+            if not isinstance(length, (float, int)) or not math.isfinite(length):
+                length = None
+            return length, inference.get("min_score") == 0
+        except (OSError, UnicodeError, yaml.YAMLError, AttributeError) as exc:
+            logging.warning("Ignoring unreadable inference manifest %s: %s", path, exc)
+    return None, False
+
+
+def _label_window_length(df, nominal, length_hint):
+    """Infer the full length independently of row order and validate clipped tails."""
+    import numpy as np
+
+    widths = df["end_time"] - df["start_time"]
+    if not (np.isfinite(widths) & (widths > 0)).all():
+        logging.error("Error: label durations must be finite and positive")
+        quit()
+
+    # With overlap, several windows can reach the same recording end.
+    terminal = df["end_time"] == df.groupby("recording")["end_time"].transform("max")
+    if nominal is None:
+        if terminal.all():
+            # No interior window is available when all recordings are short.
+            nominal = max(float(widths.max()), length_hint or 0.0)
+        else:
+            # Prefer an early full window to avoid subtracting large timestamps.
+            first = df.loc[~terminal, "start_time"].idxmin()
+            nominal = float(widths.at[first])
+
+    full = np.isclose(widths, nominal, rtol=1e-9, atol=0)
+    valid = full | (terminal & (widths < nominal))
+    if not valid.all():
+        row = df.loc[~valid].iloc[0]
+        logging.error(
+            f"Error: invalid label duration {row.end_time - row.start_time} in "
+            f"recording {row.recording} (expected {nominal} or a clipped final window)"
+        )
+        quit()
+    return nominal
 
 
 class Label:
@@ -60,6 +124,7 @@ class BaseTester:
         self.recordings = None
         self.label_regex = None
         self.labels_by_segment = {}
+        self.all_scores_exported = False
         self.segment_len = None
         self.overlap = None
         self.per_recording = False
@@ -86,7 +151,7 @@ class BaseTester:
         Args:
             label_dir (str): Directory containing label files to process
             segment_len (float, optional): Length of each segment in seconds.
-                If None, will be detected from the first label
+                If None, use the nominal window length before clipping.
             overlap (float, optional): Overlap between segments in seconds.
                 If None, will be calculated automatically
             ignore_unannotated (bool): If True, skip classes not in annotated_class_indexes
@@ -103,27 +168,19 @@ class BaseTester:
         self.trained_class_set = set(trained_classes)
         self.trained_classes = sorted(list(self.trained_class_set))
 
-        # create list of label objects per recording
-        self.labels_per_recording = {}
-        for (recording, name), group in self.label_df.groupby(["recording", "name"]):
-            if ignore_unannotated and name not in self.annotated_class_indexes:
-                continue
+        df = self.label_df
+        if ignore_unannotated:
+            df = df[df["name"].isin(self.annotated_class_indexes)]
+        if not df.empty:
+            length_hint, self.all_scores_exported = _inference_grid(label_dir)
+            self.segment_len = _label_window_length(df, self.segment_len, length_hint)
 
+        self.labels_per_recording = {}
+        for (recording, name), group in df.groupby(["recording", "name"]):
             if recording not in self.labels_per_recording:
                 self.labels_per_recording[recording] = []
 
             for row in group.itertuples(index=False):
-                if self.segment_len is None:
-                    self.segment_len = row.end_time - row.start_time
-                elif not math.isclose(row.end_time - row.start_time, self.segment_len):
-                    logging.error(
-                        f"Error: detected different label durations ({self.segment_len} and {row.end_time - row.start_time:.2f}) in recording {recording}"
-                    )
-                    quit()
-
-                if row.start_time % self.segment_len != 0:
-                    self.labels_overlap = True
-
                 label = Label(recording, name, row.start_time, row.end_time, row.score)
                 self.labels_per_recording[recording].append(label)
 
@@ -158,7 +215,7 @@ class BaseTester:
             for recording in self.labels_per_recording:
                 self.labels_by_segment[recording] = {}
                 for label in self.labels_per_recording[recording]:
-                    label.segment = int(label.start // (segment_len - overlap))
+                    label.segment = segment_index(label.start, segment_len - overlap)
                     self.labels_by_segment[recording].setdefault(
                         label.segment, []
                     ).append(label)
@@ -998,8 +1055,10 @@ class BaseTester:
             start_values[i + 1] - start_values[i] for i in range(len(start_values) - 1)
         ]
         min_diff = min(diffs)
-        overlap = self.segment_len - min_diff
-        return overlap
+        # Large timestamps can make a shared boundary look like a tiny overlap.
+        if min_diff >= self.segment_len or math.isclose(min_diff, self.segment_len):
+            return 0.0
+        return self.segment_len - min_diff
 
     def _label_segment_duration(self, label, segment):
         """

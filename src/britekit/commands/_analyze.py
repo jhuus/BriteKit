@@ -68,52 +68,49 @@ def analyze(
             audio_overrides = cast(
                 dict[str, Any], OmegaConf.to_container(raw_cfg.audio, resolve=True)
             )
-    try:
-        if rtype not in {"audacity", "csv", "both"}:
-            logging.error(f"Error. invalid rtype value: {rtype}")
-            quit()
+    if rtype not in {"audacity", "csv", "both"}:
+        logging.error(f"Error. invalid rtype value: {rtype}")
+        quit()
 
-        if output_path:
-            if not os.path.exists(output_path):
-                os.makedirs(output_path)
+    if output_path:
+        if not os.path.exists(output_path):
+            os.makedirs(output_path)
+    else:
+        if os.path.isdir(input_path):
+            output_path = input_path
         else:
-            if os.path.isdir(input_path):
-                output_path = input_path
-            else:
-                output_path = str(Path(input_path).parent)
+            output_path = str(Path(input_path).parent)
 
-        if min_score is not None:
-            cfg.infer.min_score = min_score
+    if min_score is not None:
+        cfg.infer.min_score = min_score
 
-        if num_threads is not None:
-            cfg.infer.num_threads = num_threads
+    if num_threads is not None:
+        cfg.infer.num_threads = num_threads
 
-        if overlap is not None:
-            cfg.infer.overlap = overlap
+    if overlap is not None:
+        cfg.infer.overlap = overlap
 
-        if segment_len is not None:
-            cfg.infer.segment_len = segment_len
+    if segment_len is not None:
+        cfg.infer.segment_len = segment_len
 
-        if ckpt_path is not None:
-            cfg.misc.ckpt_folder = ckpt_path
+    if ckpt_path is not None:
+        cfg.misc.ckpt_folder = ckpt_path
 
-        backend = "Core ML" if cfg.infer.coreml else util.get_device().upper()
-        logging.info("Using %s for inference", backend)
+    backend = "Core ML" if cfg.infer.coreml else util.get_device().upper()
+    logging.info("Using %s for inference", backend)
 
-        start_time = time.time()
-        analyzer = Analyzer(audio_overrides=audio_overrides)
-        analyzer.run(
-            input_path,
-            output_path,
-            rtype,
-            start_seconds,
-            top,
-            show_progress=show_progress,
-        )
-        elapsed_time = util.format_elapsed_time(start_time, time.time())
-        logging.info(f"Elapsed time = {elapsed_time}")
-    except InferenceError as e:
-        logging.error(e)
+    start_time = time.time()
+    analyzer = Analyzer(audio_overrides=audio_overrides)
+    analyzer.run(
+        input_path,
+        output_path,
+        rtype,
+        start_seconds,
+        top,
+        show_progress=show_progress,
+    )
+    elapsed_time = util.format_elapsed_time(start_time, time.time())
+    logging.info(f"Elapsed time = {elapsed_time}")
 
 
 @click.command(
@@ -240,17 +237,20 @@ def _analyze_cmd(
     else:
         start_seconds = 0
 
-    analyze(
-        cfg_path,
-        input_path,
-        output_path,
-        rtype,
-        start_seconds,
-        min_score,
-        num_threads,
-        overlap,
-        segment_len,
-        top,
-        ckpt_path,
-        show_progress=not debug and not top,
-    )
+    try:
+        analyze(
+            cfg_path,
+            input_path,
+            output_path,
+            rtype,
+            start_seconds,
+            min_score,
+            num_threads,
+            overlap,
+            segment_len,
+            top,
+            ckpt_path,
+            show_progress=not debug and not top,
+        )
+    except InferenceError as exc:
+        raise click.ClickException(str(exc)) from exc

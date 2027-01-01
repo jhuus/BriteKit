@@ -16,6 +16,7 @@ from britekit.core import util
 def _build_prediction_mapping(tester, metadata_df):
     """Map long-format prediction rows to the tester's dense prediction matrix."""
     import numpy as np
+    from britekit.testing.base_tester import segment_index
 
     row_indexes = {
         row_id: index for index, row_id in enumerate(tester.y_pred_trained_df[""])
@@ -24,7 +25,7 @@ def _build_prediction_mapping(tester, metadata_df):
     coordinate_sources = {}
     rows = metadata_df.itertuples(index=False, name=None)
     for source_index, (recording, class_code, start_time, _) in enumerate(rows):
-        segment = int(start_time // step)
+        segment = segment_index(start_time, step)
         row_index = row_indexes.get(f"{recording}-{segment}")
         if row_index is None:
             continue

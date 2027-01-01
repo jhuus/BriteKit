@@ -9,7 +9,7 @@ from typing import Optional
 
 from britekit.core.config_loader import get_config
 from britekit.core import util
-from britekit.testing.base_tester import BaseTester
+from britekit.testing.base_tester import BaseTester, segment_index
 
 
 class Annotation:
@@ -165,7 +165,7 @@ class PerSegmentTester(BaseTester):
             start_time, end_time, self.segment_len, self.overlap, min_seconds
         )
         if len(offsets) > 0:
-            first_segment = int(offsets[0] // (self.segment_len - self.overlap))
+            first_segment = segment_index(offsets[0], self.segment_len - self.overlap)
             return [i for i in range(first_segment, first_segment + len(offsets), 1)]
         else:
             return []
@@ -246,15 +246,20 @@ class PerSegmentTester(BaseTester):
                 )
                 continue
 
-            # calculate num_segments exactly as it's done in analyze.py so they match
-            increment = self.segment_len - self.overlap
-            offsets = np.arange(
-                0,
-                self.recording_duration[recording] - self.segment_len + 1.0,
-                increment,
-            ).tolist()
-
-            num_segments = len(offsets)
+            # Use the exported grid through the last scored window. The older
+            # duration estimate can drop short tails or add rows for subsecond bins.
+            duration = self.recording_duration[recording]
+            segments = self.labels_by_segment.get(recording, {})
+            last = max(segments, default=-1)
+            num_segments = last + 1
+            if not segments or (
+                not self.all_scores_exported
+                and max(label.end for label in segments[last]) < duration
+            ):
+                # Sparse predictions may omit all detections near the end.
+                increment = self.segment_len - self.overlap
+                estimated = math.ceil((duration - self.segment_len + 1.0) / increment)
+                num_segments = max(num_segments, estimated)
             self.segments_per_recording[recording] = list(range(num_segments))
             valid_recordings.append(recording)
 

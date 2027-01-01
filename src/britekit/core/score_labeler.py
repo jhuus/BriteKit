@@ -1,5 +1,6 @@
 """Convert segment and frame score arrays to labeled intervals."""
 
+from decimal import Decimal
 import logging
 import math
 from typing import Any, cast
@@ -9,6 +10,7 @@ from scipy.special import logsumexp
 
 from britekit.core.base_config import BaseConfig
 from britekit.core.exceptions import InferenceError
+from britekit.core.frame_grid import frame_count
 
 DEFAULT_TEMPERATURE: float | None = None
 
@@ -129,28 +131,39 @@ class ScoreLabeler:
         return 0.75 * top[:, -1, :] + 0.25 * top[:, -2, :]
 
     def _fixed_windows(
-        self, frames: np.ndarray, fps: float, length: float
-    ) -> np.ndarray:
-        """Pool using absolute boundaries so rounding never accumulates."""
+        self, frames: np.ndarray, fps: float, length: float, duration: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return pooled scores and the absolute times used to split the frames."""
         step = float(fps * length)
         if not math.isfinite(step) or step < 1:
             raise InferenceError("A fixed segment must span at least one frame.")
         count, classes = frames.shape
         if not count:
-            return np.empty((0, classes))
+            return np.empty((0, classes)), np.array([0.0])
         if not step.is_integer():
-            # Round each absolute boundary on the same grid as frame_count().
-            # A short tail may round to the end of the preceding window.
-            edges = np.rint(np.arange(math.ceil(count / step)) * step).astype(int)
-            edges = np.append(edges[edges < count], count)
-            # Keep just one pooled array for long recordings with many classes.
-            first = self._pool_windows(frames[None, : edges[1], :])
-            pooled = np.empty((len(edges) - 1, classes), dtype=first.dtype)
-            pooled[0] = first[0]
-            for i in range(1, len(pooled)):
+            # Multiply the requested decimal seconds before converting to frames.
+            # For example, 15 * 0.7 s at 3 fps must hit the 31.5-frame tie.
+            interval = Decimal(str(length))
+            times = [0.0]
+            edges = [0]
+            for i in range(1, math.ceil(count / step)):
+                boundary = float(i * interval)
+                edge = frame_count(boundary, fps)
+                if boundary >= duration or edge >= count:
+                    break
+                times.append(boundary)
+                edges.append(edge)
+            edges.append(count)
+            times.append(float(len(times) * interval))
+
+            # A one-frame first window retains its input dtype, but later
+            # windows can produce fractional weighted scores.
+            dtype = np.result_type(frames.dtype, np.float32)
+            pooled = np.empty((len(edges) - 1, classes), dtype=dtype)
+            for i in range(len(pooled)):
                 window = frames[None, edges[i] : edges[i + 1], :]
                 pooled[i] = self._pool_windows(window)[0]
-            return pooled
+            return pooled, np.asarray(times)
 
         width = int(step)
         complete, tail = divmod(count, width)
@@ -161,7 +174,7 @@ class ScoreLabeler:
             pooled = np.concatenate(
                 (pooled, self._pool_windows(frames[None, split:, :]))
             )
-        return pooled
+        return pooled, np.arange(len(pooled) + 1, dtype=np.float64) * length
 
     def get_frame_labels(
         self, frame_map, *, recording_duration: float | None = None
@@ -209,8 +222,11 @@ class ScoreLabeler:
         )
         if not math.isfinite(duration) or duration < 0:
             raise InferenceError("Invalid recording duration.")
-        # Do not pool scores for padding that starts beyond the recording.
-        frames = frame_map[: math.ceil(duration * fps)]
+        # Include a partial frame only if its start is strictly before the end.
+        # For example, 1.12 * 25 is slightly greater than 28 in binary.
+        whole = math.floor(duration * fps)
+        stop = whole + int(whole / fps < duration)
+        frames = frame_map[:stop]
 
         labels: dict[str, list[Label]] = {}
 
@@ -253,8 +269,9 @@ class ScoreLabeler:
             # ------------------------------------------------------------------
             # Fixed-duration labels
             # ------------------------------------------------------------------
-            seg_scores = self._fixed_windows(frames, fps, segment_len)
-            boundaries = np.arange(len(seg_scores) + 1, dtype=np.float64) * segment_len
+            seg_scores, boundaries = self._fixed_windows(
+                frames, fps, segment_len, duration
+            )
             segment_starts = boundaries[:-1]
             segment_ends = np.minimum(boundaries[1:], duration)
             valid = segment_starts < segment_ends
