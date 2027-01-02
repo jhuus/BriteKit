@@ -182,12 +182,17 @@ Unavailable cells contain zero. A zero with both masks true is a valid score.
 ### BirdCodePredictor
 **Class**  
 ```python
-BirdCodePredictor(checkpoint: pathlib.Path | str, class_codes: Sequence[str], class_mapping: Mapping[str, britekit.core.birdcode.BirdCodeClassMapping], *, device: str = 'cpu', batch_size: int = 1, frame_rate: float = 4.0, output_labels: Optional[Sequence[str]] = None) -> None
+BirdCodePredictor(checkpoint: pathlib.Path | str, class_codes: Sequence[str], class_mapping: Mapping[str, britekit.core.birdcode.BirdCodeClassMapping], *, device: str = 'cpu', batch_size: int = 1, frame_rate: float = 4.0, output_labels: Optional[Sequence[str]] = None, detector_factory: Optional[Callable[..., Any]] = None) -> None
 ```
 Score audio using a local BirdCODE snapshot and a supplied class mapping.
 
-Install Earth Species Project's `sound-event-detection` package to load
-the detector. `class_codes` determines the output column order, and
+By default the detector comes from Earth Species Project's
+`sound-event-detection` package. For a local AudioProtoPNet bundle, pass
+`detector_factory(config, *, labels, backbone_config_path)` to construct a
+compatible detector without that package. BriteKit loads its weights and
+moves it to the requested device.
+
+`class_codes` determines the output column order, and
 `class_mapping` is the regional mapping's `classes` object. Pass
 `output_labels` to select independent classifier/prototype groups before
 model construction; omit it to load the full checkpoint. Selection keeps

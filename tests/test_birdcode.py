@@ -185,9 +185,12 @@ def test_offset_is_recording_relative_and_shared_duration_controls_shape(
     assert len(backend.padded_lengths) == 1
 
 
-@pytest.mark.parametrize("requested", [["c", "a"], ["a", "b", "c"]])
+@pytest.mark.parametrize(
+    "requested,bundled",
+    [(["c", "a"], True), (None, True), (["c", "a"], False), (["a", "b", "c"], False)],
+)
 def test_selected_detector_slices_classifier_and_prototypes_before_construction(
-    tmp_path, monkeypatch, requested
+    tmp_path, monkeypatch, requested, bundled
 ):
     import json
     import torch
@@ -210,12 +213,21 @@ def test_selected_detector_slices_classifier_and_prototypes_before_construction(
         "encoder.backbone": torch.tensor([42.0]),
     }
     torch.save(original, tmp_path / "checkpoint/best_model.pt")
-    selected = [label for label in ["a", "b", "c"] if label in requested]
-    rows = [i for i, label in enumerate(["a", "b", "c"]) if label in requested]
+    selected = [
+        label for label in ["a", "b", "c"] if requested is None or label in requested
+    ]
+    rows = [i for i, label in enumerate(["a", "b", "c"]) if label in selected]
     groups = [j for i in rows for j in (2 * i, 2 * i + 1)]
     calls = []
 
     class Detector:
+        def eval(self):
+            return self
+
+        def to(self, device):
+            assert device == "cpu"
+            return self
+
         def load_state_dict(self, state, *, strict):
             assert strict
             assert torch.equal(
@@ -239,12 +251,26 @@ def test_selected_detector_slices_classifier_and_prototypes_before_construction(
         calls.append("created")
         return Detector()
 
-    monkeypatch.setitem(
-        sys.modules,
-        "sound_event_detection.models.frame_detector",
-        SimpleNamespace(create_detector_from_config=create),
+    if bundled:
+        monkeypatch.setitem(sys.modules, "sound_event_detection.models", None)
+        monkeypatch.setitem(
+            sys.modules, "sound_event_detection.models.frame_detector", None
+        )
+    else:
+        monkeypatch.setitem(
+            sys.modules,
+            "sound_event_detection.models",
+            SimpleNamespace(FrameDetector=Detector),
+        )
+        monkeypatch.setitem(
+            sys.modules,
+            "sound_event_detection.models.frame_detector",
+            SimpleNamespace(create_detector_from_config=create),
+        )
+    detector = birdcode._load_detector(
+        tmp_path, "cpu", requested, detector_factory=create if bundled else None
     )
-    birdcode._load_selected_detector(tmp_path, requested)
+    assert isinstance(detector, Detector)
     assert calls == ["created", "loaded"]
     # Scope selection must not modify the checkpoint on disk.
     reloaded = torch.load(tmp_path / "checkpoint/best_model.pt", weights_only=True)

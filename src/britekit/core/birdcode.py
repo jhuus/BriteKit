@@ -5,7 +5,7 @@ from inspect import signature
 import json
 import math
 from pathlib import Path
-from typing import Mapping, Sequence, TypedDict
+from typing import Any, Callable, Mapping, Sequence, TypedDict
 
 import numpy as np
 
@@ -38,10 +38,13 @@ class BirdCodeFrameMap:
     duration_seconds: float | None = None
 
 
-def _load_selected_detector(checkpoint: Path, output_labels: Sequence[str]):
-    """Select independent AudioProtoPNet groups before allocating the detector."""
+def _load_local_detector(
+    checkpoint: Path,
+    output_labels: Sequence[str] | None,
+    detector_factory: Callable[..., Any],
+):
+    """Load the complete local head or select independent prototype groups first."""
     import torch
-    from sound_event_detection.models.frame_detector import create_detector_from_config
 
     config = json.loads((checkpoint / "config.json").read_bytes())
     labels = (
@@ -49,15 +52,18 @@ def _load_selected_detector(checkpoint: Path, output_labels: Sequence[str]):
     )
     if config.get("labels") != labels or len(set(labels)) != len(labels):
         raise InferenceError("BirdCODE configuration and checkpoint labels disagree")
-    requested = set(output_labels)
-    if not requested or requested - set(labels):
+    if config["encoder"]["type"] != "audioprotopnet_frame":
+        raise InferenceError(
+            "Local BirdCODE inference requires an AudioProtoPNet checkpoint"
+        )
+    backbone = checkpoint / "convnext-config.json"
+    if not backbone.is_file():
+        raise InferenceError("BirdCODE requires a local ConvNeXt configuration")
+    requested = set(output_labels) if output_labels is not None else None
+    if requested is not None and (not requested or requested - set(labels)):
         raise InferenceError(
             "BirdCODE requested labels are empty or absent from checkpoint"
         )
-    if config["encoder"]["type"] != "audioprotopnet_frame":
-        raise InferenceError("BirdCODE selection requires an AudioProtoPNet checkpoint")
-    # Preserve upstream ordering regardless of regional mapping order.
-    indices = torch.tensor([i for i, label in enumerate(labels) if label in requested])
     state = torch.load(
         checkpoint / "checkpoint/best_model.pt",
         map_location="cpu",
@@ -78,35 +84,41 @@ def _load_selected_detector(checkpoint: Path, output_labels: Sequence[str]):
         or config["encoder"]["num_prototypes"] != prototypes.shape[0]
     ):
         raise InferenceError("Unexpected BirdCODE classifier or prototype dimensions")
-    prototype_indices = (
-        indices[:, None] * weight.shape[1] + torch.arange(weight.shape[1])
-    ).flatten()
-    state["classifier.weight"] = weight.index_select(0, indices)
-    state["classifier.bias"] = bias.index_select(0, indices)
-    state["encoder.prototype_vectors"] = prototypes.index_select(0, prototype_indices)
-    selected = [labels[i] for i in indices.tolist()]
-    config["labels"] = selected
-    config["encoder"]["num_prototypes"] = len(prototype_indices)
-    backbone = checkpoint / "convnext-config.json"
-    if not backbone.is_file():
-        raise InferenceError(
-            "BirdCODE selection requires a local ConvNeXt configuration"
+    if requested is not None:
+        # Preserve checkpoint order and avoid copying the full head for global inference.
+        indices = torch.tensor(
+            [i for i, label in enumerate(labels) if label in requested]
         )
-    if "backbone_config_path" not in signature(create_detector_from_config).parameters:
-        raise InferenceError(
-            "BirdCODE requires the patched loader with local ConvNeXt support"
+        prototype_indices = (
+            indices[:, None] * weight.shape[1] + torch.arange(weight.shape[1])
+        ).flatten()
+        state["classifier.weight"] = weight.index_select(0, indices)
+        state["classifier.bias"] = bias.index_select(0, indices)
+        state["encoder.prototype_vectors"] = prototypes.index_select(
+            0, prototype_indices
         )
-    detector = create_detector_from_config(
-        config, labels=selected, backbone_config_path=backbone
-    )
+        labels = [labels[i] for i in indices.tolist()]
+        config["labels"] = labels
+        config["encoder"]["num_prototypes"] = len(prototype_indices)
+    detector = detector_factory(config, labels=labels, backbone_config_path=backbone)
     detector.pooling_temperature = float(config.get("pooling_temperature", 1.0))
     detector.load_state_dict(state, strict=True)
     return detector
 
 
 def _load_detector(
-    checkpoint: Path, device: str, output_labels: Sequence[str] | None = None
+    checkpoint: Path,
+    device: str,
+    output_labels: Sequence[str] | None = None,
+    detector_factory: Callable[..., Any] | None = None,
 ):
+    if detector_factory is not None:
+        return (
+            _load_local_detector(checkpoint, output_labels, detector_factory)
+            .eval()
+            .to(device)
+        )
+
     try:
         from sound_event_detection.models import FrameDetector
     except ModuleNotFoundError as exc:
@@ -118,7 +130,22 @@ def _load_detector(
         ) from exc
 
     if output_labels is not None:
-        return _load_selected_detector(checkpoint, output_labels).eval().to(device)
+        from sound_event_detection.models.frame_detector import (
+            create_detector_from_config,
+        )
+
+        if (
+            "backbone_config_path"
+            not in signature(create_detector_from_config).parameters
+        ):
+            raise InferenceError(
+                "BirdCODE requires the patched loader with local ConvNeXt support"
+            )
+        return (
+            _load_local_detector(checkpoint, output_labels, create_detector_from_config)
+            .eval()
+            .to(device)
+        )
 
     loader = FrameDetector.from_checkpoint_dir
     model_dir = checkpoint / "checkpoint"
@@ -159,8 +186,13 @@ def _resample_audio(
 class BirdCodePredictor:
     """Score audio using a local BirdCODE snapshot and a supplied class mapping.
 
-    Install Earth Species Project's `sound-event-detection` package to load
-    the detector. `class_codes` determines the output column order, and
+    By default the detector comes from Earth Species Project's
+    `sound-event-detection` package. For a local AudioProtoPNet bundle, pass
+    `detector_factory(config, *, labels, backbone_config_path)` to construct a
+    compatible detector without that package. BriteKit loads its weights and
+    moves it to the requested device.
+
+    `class_codes` determines the output column order, and
     `class_mapping` is the regional mapping's `classes` object. Pass
     `output_labels` to select independent classifier/prototype groups before
     model construction; omit it to load the full checkpoint. Selection keeps
@@ -177,14 +209,13 @@ class BirdCodePredictor:
         batch_size: int = 1,
         frame_rate: float = 4.0,
         output_labels: Sequence[str] | None = None,
+        detector_factory: Callable[..., Any] | None = None,
     ) -> None:
         if batch_size < 1:
             raise ValueError("BirdCODE batch size must be positive")
         frame_count(0, frame_rate)
-        self._detector = (
-            _load_detector(Path(checkpoint), device)
-            if output_labels is None
-            else _load_detector(Path(checkpoint), device, output_labels)
+        self._detector = _load_detector(
+            Path(checkpoint), device, output_labels, detector_factory
         )
         self._device = device
         self._batch_size = batch_size
